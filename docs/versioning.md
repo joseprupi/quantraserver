@@ -28,6 +28,70 @@ first release that promises wire stability.
 
 ## Unreleased
 
+## Version 0.17.6 (December 2026) — market data placeholders in requests, commodity curves from Databento
+
+Tooling only. The engine, the schema, requests, responses and prices are
+unchanged (schema hash unchanged:
+`ce017c5b0fa0d9586641908d79df9fe3034f05688c6f0ede01b295daf2aa976c`, as in
+0.17.5); OpenAPI regenerated for the version number only. Nothing in the
+engine, the build, the test image or the Python client depends on a vendor
+package.
+
+- **Market data placeholders** (`tools/market_data/`): a normal request may
+  hold, where a commodity futures contract goes, a placeholder
+  `{"$databento": {"product": "CL", ...}}`. `resolve_request.py` (library:
+  `placeholders.resolve_request`) replaces it on the client and writes an
+  ordinary request, optionally posting it to an engine URL; the engine never
+  sees a placeholder, a vendor or a key. Three positions:
+  - `pricing.commodity.contracts[i]` of `/price-commodity-swap`: a finished
+    contract, filled only when every live month of the range has a
+    settlement; otherwise refused, naming the months;
+  - `pricing.commodity.curve_builds[i].contract` of `/price-commodity-swap`
+    and `curves[i].contract` of `/build-commodity-curves`: a contract being
+    built; months without a settlement are left without a price and the
+    build's own `interpolation` / `extrapolate_flat` fill them (the tool
+    refuses first if the build would be refused for want of them).
+  Anywhere else a placeholder is refused with its path. Parameters:
+  `product`, `date` (default: the request's `as_of_date`), `from_month`,
+  `to_month`, `id`, `pricing_holidays`, `accept_preliminary`. Sources are
+  pluggable (`placeholders.Source`: a name, the kinds it provides,
+  `provide`); Databento is the first, reading saved responses, downloading,
+  or taking records in memory. `--estimate-cost` prints the vendor's cost
+  estimate without downloading.
+- **Commodity curves from Databento** (`databento_futures_curve.py`, also on
+  its own): the contract of a CME Globex product (dataset GLBX.MDP3; WTI
+  crude `CL` and Henry Hub natural gas `NG`, one row each in
+  `products.json`) on a session date: outright futures from the
+  `definition` schema (delivery month, last trading date from
+  `expiration`), prices from the `statistics` schema's final end-of-day
+  settlement of that session (`ts_ref`); a preliminary one only on request,
+  intraday ones never. A month without a final settlement is listed
+  without a price; no price is filled or carried forward. Saved responses
+  are JSON lines readable with the standard library; the `databento`
+  package is imported only to download.
+- **Account range**: the full query windows are asked for first. When the
+  account may not read part of the range (data newer than about 24 hours
+  needs a subscription or licence for the dataset), the end is clamped once
+  to the limit Databento names, and the report says so, with a warning when
+  the final settlement may fall after it; a session date past the limit is
+  refused (`OutsideAccountRange`) with the newest readable time.
+- **Checked**: unit tests on synthetic records in Databento's documented
+  record shape, and against the engine (the filled requests are accepted,
+  settled months come back at their settlements, a swap prices the same as
+  with the contract written by hand). The mapping was also run on real
+  records for both products on one session date: whole strip returned,
+  every month settled, the engine's curve equal to the vendor's settlement
+  for every month.
+- **Licence**: the user needs their own Databento account, key and licence.
+  Saved files and everything the tools write from them contain licensed
+  data that must not be published or committed; the repository holds only
+  synthetic records.
+- **Not included**: other vendors; placeholders for rate curves, quotes or
+  spot prices; past settlements as `fixings` for averaging periods already
+  running; exchange holiday calendars: `UnitedStatesNYSE` is written as the
+  nearest engine calendar and the user supplies the exact exchange holidays
+  (`pricing_holidays`).
+
 ## Version 0.17.5 (November 2026) — prices only on every pricing endpoint, CDS `error` field retired
 
 A new optional request field and a new response field on the pricing

@@ -1,0 +1,31 @@
+{
+  "_columns": {
+    "dataset": "Databento dataset the product is queried from.",
+    "parent_symbol": "Databento parent symbol (stype_in=parent): every instrument of the product, outrights and spreads; the tool keeps the outright futures.",
+    "contract_id": "The `id` of the contract in the request (default; --id overrides).",
+    "pricing_calendar": "The engine Calendar written as `pricing_calendar` (enums.fbs). The tool never adds holidays; `pricing_holidays` come only from the user.",
+    "listed_months": "Month codes of the listed contract months (F=Jan ... Z=Dec). Between the first and the last month written, every listed month must have a futures definition, or the tool refuses.",
+    "price_multiplier": "Factor applied to the decoded settlement price (fixed-point units of 1e-9 divided out first). 1 = the price as Databento delivers it.",
+    "expiration_timezone": "Time zone whose calendar date of the definition's `expiration` is the month's `last_trade_date` (an expiration at exactly 00:00:00 UTC is read as a date-only value and keeps its UTC date)."
+  },
+  "products": {
+    "CL": {
+      "dataset": "GLBX.MDP3",
+      "parent_symbol": "CL.FUT",
+      "contract_id": "CL",
+      "pricing_calendar": "UnitedStatesNYSE",
+      "listed_months": "FGHJKMNQUVXZ",
+      "price_multiplier": 1.0,
+      "expiration_timezone": "America/Chicago"
+    },
+    "NG": {
+      "dataset": "GLBX.MDP3",
+      "parent_symbol": "NG.FUT",
+      "contract_id": "NG",
+      "pricing_calendar": "UnitedStatesNYSE",
+      "listed_months": "FGHJKMNQUVXZ",
+      "price_multiplier": 1.0,
+      "expiration_timezone": "America/Chicago"
+    }
+  }
+}
