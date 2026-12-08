@@ -246,6 +246,24 @@ which replays the functional catalog). What changed, and why, at each QuantLib
 upgrade shipped in a release is documented in `docs/quantlib-upgrades/`
 (`docs/quantlib-upgrades/1.41-to-1.44.md` for 0.11.0, QuantLib 1.41 → 1.44).
 
+### Market Data From a Vendor
+
+`tools/market_data/` fills a request's market data on the client side, so
+the engine only ever receives an ordinary request. Write the request as
+usual and put a placeholder where a commodity futures contract goes:
+
+```json
+"commodity": {"contracts": [{"$databento": {"product": "CL", "id": "CL"}}]}
+```
+
+`python3 tools/market_data/resolve_request.py request.json --download DIR
+--post http://localhost:8080/price-commodity-swap` fills it from the CME
+Globex settlements on the request's date (WTI crude CL and Henry Hub
+natural gas NG) and prices it. It needs your own Databento account, key and
+licence; the filled request contains licensed data you must not publish.
+`tools/option_quotes/` converts a Cboe end-of-day option file into a quote
+sheet. See `tools/market_data/README.md`.
+
 ## Repository Map
 
 - `src/`: the pricing engine internals, in role-based folders — `transport/`
@@ -274,6 +292,9 @@ upgrade shipped in a release is documented in `docs/quantlib-upgrades/`
 - `scripts/`: build, code generation, and runtime helpers
 - `tools/quantra-manager/`: packaged process-manager implementation
 - `tools/version_diff/`: cross-version diff tool (same requests against two servers)
+- `tools/market_data/`: market data placeholders in requests, resolved on the client
+  (commodity futures curves from Databento)
+- `tools/option_quotes/`: Cboe end-of-day option file to quote sheet
 - `docs/`: project documentation and reference notes
 
 ## Documentation

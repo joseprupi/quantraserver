@@ -20,6 +20,9 @@ This directory is the canonical home for project documentation.
 - `../examples/structured_note_workflow/README.md`: how a structured note is
   priced at three levels of market data (flat vols, calibrated surfaces from
   option quotes, pasted surfaces), with a runnable script
+- `../tools/market_data/README.md`: market data placeholders in requests
+  (`{"$databento": {...}}`), resolved on the client into an ordinary
+  request; commodity futures contracts from Databento settlements
 - `scripts.md`: code generation, build, and runtime helper scripts
 - `testing.md`: full test workflow and individual test entrypoints
 - `process-manager.md`: multi-process runtime and packaged `quantra` CLI
