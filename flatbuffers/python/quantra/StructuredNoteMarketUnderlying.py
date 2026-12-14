@@ -43,11 +43,14 @@ class StructuredNoteMarketUnderlying(object):
         return 0.0
 
     # Forward level at each observation date: spot x D_div(t) / D_note(t)
-    # with D_div the process's dividend curve (the QuantoTermStructure for
-    # a quanto underlying, so the quanto drift is included) and D_note the
-    # note's discounting curve without the funding spread, both at the
-    # Actual/365 (Fixed) time t of the simulation grid. This is the level
-    # the deterministic forward walk of `checks` uses.
+    # with D_div the dividend curve (for a quanto underlying the
+    # QuantoTermStructure with sigma_S at `initial_level`, so the quanto
+    # drift is included: the drift the simulation applies for a constant
+    # or term vol, an indication for a local-vol underlying, whose quanto
+    # drift follows the path) and D_note the note's discounting curve
+    # without the funding spread, both at the Actual/365 (Fixed) time t of
+    # the simulation grid. This is the level the deterministic forward
+    # walk of `checks` uses.
     # StructuredNoteMarketUnderlying
     def Forwards(self, j):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
@@ -204,7 +207,9 @@ class StructuredNoteMarketUnderlying(object):
     # `fx_underlying_correlation` as given (correlation with the FX rate
     # quoted as note-currency units per one unit of the underlying's
     # currency), so a positive rho gives a negative adjustment. Absent for
-    # a same-currency underlying.
+    # a same-currency underlying. For a local-vol underlying the
+    # simulation applies -rho x sigma_loc(S_t, t) x sigma_FX(t) along each
+    # path; this figure at the initial level is an indication.
     # StructuredNoteMarketUnderlying
     def QuantoDriftBp(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(18))

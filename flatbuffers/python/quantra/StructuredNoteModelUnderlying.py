@@ -50,9 +50,13 @@ class StructuredNoteModelUnderlying(object):
             return bool(self._tab.Get(flatbuffers.number_types.BoolFlags, o + self._tab.Pos))
         return False
 
-    # Quanto drift adjustment -rho * sigma_S * sigma_FX applied
-    # (annualised, in rate units, at the first observation); absent for a
-    # same-currency underlying.
+    # Quanto drift adjustment -rho * sigma_S * sigma_FX (annualised, in
+    # rate units, at the first observation, sigma_S the Black vol at
+    # `initial_level`); absent for a same-currency underlying. For a
+    # constant or term vol it is the adjustment applied; for a local-vol
+    # underlying the simulation applies -rho * sigma_loc(S_t, t) *
+    # sigma_FX(t) along each path and this is that drift read at the
+    # initial level, an indication.
     # StructuredNoteModelUnderlying
     def QuantoDrift(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))

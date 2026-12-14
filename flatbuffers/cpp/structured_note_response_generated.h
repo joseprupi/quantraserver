@@ -523,6 +523,8 @@ struct StructuredNoteTermsEchoT : public ::flatbuffers::NativeTable {
   bool brownian_bridge = false;
   ::flatbuffers::Optional<uint32_t> steps_per_year = ::flatbuffers::nullopt;
   ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt;
+  std::string funding_curve{};
+  ::flatbuffers::Optional<uint32_t> scrambles = ::flatbuffers::nullopt;
   StructuredNoteTermsEchoT() = default;
   StructuredNoteTermsEchoT(const StructuredNoteTermsEchoT &o);
   StructuredNoteTermsEchoT(StructuredNoteTermsEchoT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -561,7 +563,9 @@ struct StructuredNoteTermsEcho FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::
     VT_ANTITHETIC = 46,
     VT_BROWNIAN_BRIDGE = 48,
     VT_STEPS_PER_YEAR = 50,
-    VT_LOCAL_VOL_FLOOR = 52
+    VT_LOCAL_VOL_FLOOR = 52,
+    VT_FUNDING_CURVE = 54,
+    VT_SCRAMBLES = 56
   };
   const ::flatbuffers::String *trade_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_TRADE_ID);
@@ -647,6 +651,16 @@ struct StructuredNoteTermsEcho FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::
   ::flatbuffers::Optional<double> local_vol_floor() const {
     return GetOptional<double, double>(VT_LOCAL_VOL_FLOOR);
   }
+  /// The request's `funding_curve`; absent when none (discounting on
+  /// `discounting_curve` plus `funding_spread_bp`).
+  const ::flatbuffers::String *funding_curve() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_FUNDING_CURVE);
+  }
+  /// The request's `monte_carlo.scrambles` (SobolScrambled); absent with
+  /// any other sequence.
+  ::flatbuffers::Optional<uint32_t> scrambles() const {
+    return GetOptional<uint32_t, uint32_t>(VT_SCRAMBLES);
+  }
   bool Verify(::flatbuffers::Verifier &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffsetRequired(verifier, VT_TRADE_ID) &&
@@ -683,6 +697,9 @@ struct StructuredNoteTermsEcho FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::
            VerifyField<uint8_t>(verifier, VT_BROWNIAN_BRIDGE, 1) &&
            VerifyField<uint32_t>(verifier, VT_STEPS_PER_YEAR, 4) &&
            VerifyField<double>(verifier, VT_LOCAL_VOL_FLOOR, 8) &&
+           VerifyOffset(verifier, VT_FUNDING_CURVE) &&
+           verifier.VerifyString(funding_curve()) &&
+           VerifyField<uint32_t>(verifier, VT_SCRAMBLES, 4) &&
            verifier.EndTable();
   }
   StructuredNoteTermsEchoT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -769,6 +786,12 @@ struct StructuredNoteTermsEchoBuilder {
   void add_local_vol_floor(double local_vol_floor) {
     fbb_.AddElement<double>(StructuredNoteTermsEcho::VT_LOCAL_VOL_FLOOR, local_vol_floor);
   }
+  void add_funding_curve(::flatbuffers::Offset<::flatbuffers::String> funding_curve) {
+    fbb_.AddOffset(StructuredNoteTermsEcho::VT_FUNDING_CURVE, funding_curve);
+  }
+  void add_scrambles(uint32_t scrambles) {
+    fbb_.AddElement<uint32_t>(StructuredNoteTermsEcho::VT_SCRAMBLES, scrambles);
+  }
   explicit StructuredNoteTermsEchoBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -812,7 +835,9 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
     bool antithetic = false,
     bool brownian_bridge = false,
     ::flatbuffers::Optional<uint32_t> steps_per_year = ::flatbuffers::nullopt,
-    ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt) {
+    ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt,
+    ::flatbuffers::Offset<::flatbuffers::String> funding_curve = 0,
+    ::flatbuffers::Optional<uint32_t> scrambles = ::flatbuffers::nullopt) {
   StructuredNoteTermsEchoBuilder builder_(_fbb);
   if(local_vol_floor) { builder_.add_local_vol_floor(*local_vol_floor); }
   builder_.add_seed(seed);
@@ -822,6 +847,8 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
   builder_.add_put_strike(put_strike);
   builder_.add_capital_barrier(capital_barrier);
   builder_.add_notional(notional);
+  if(scrambles) { builder_.add_scrambles(*scrambles); }
+  builder_.add_funding_curve(funding_curve);
   if(steps_per_year) { builder_.add_steps_per_year(*steps_per_year); }
   builder_.add_paths(paths);
   builder_.add_correlation_id(correlation_id);
@@ -868,7 +895,9 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
     bool antithetic = false,
     bool brownian_bridge = false,
     ::flatbuffers::Optional<uint32_t> steps_per_year = ::flatbuffers::nullopt,
-    ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt) {
+    ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt,
+    const char *funding_curve = nullptr,
+    ::flatbuffers::Optional<uint32_t> scrambles = ::flatbuffers::nullopt) {
   auto trade_id__ = trade_id ? _fbb.CreateString(trade_id) : 0;
   auto currency__ = currency ? _fbb.CreateString(currency) : 0;
   auto underlyings__ = underlyings ? _fbb.CreateVector<::flatbuffers::Offset<quantra::StructuredNoteTermsUnderlying>>(*underlyings) : 0;
@@ -876,6 +905,7 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
   auto maturity_payment_date__ = maturity_payment_date ? _fbb.CreateString(maturity_payment_date) : 0;
   auto discounting_curve__ = discounting_curve ? _fbb.CreateString(discounting_curve) : 0;
   auto correlation_id__ = correlation_id ? _fbb.CreateString(correlation_id) : 0;
+  auto funding_curve__ = funding_curve ? _fbb.CreateString(funding_curve) : 0;
   return quantra::CreateStructuredNoteTermsEcho(
       _fbb,
       trade_id__,
@@ -902,7 +932,9 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
       antithetic,
       brownian_bridge,
       steps_per_year,
-      local_vol_floor);
+      local_vol_floor,
+      funding_curve__,
+      scrambles);
 }
 
 ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsEcho(::flatbuffers::FlatBufferBuilder &_fbb, const StructuredNoteTermsEchoT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -1309,9 +1341,13 @@ struct StructuredNoteModelUnderlying FLATBUFFERS_FINAL_CLASS : private ::flatbuf
   bool local_vol() const {
     return GetField<uint8_t>(VT_LOCAL_VOL, 0) != 0;
   }
-  /// Quanto drift adjustment -rho * sigma_S * sigma_FX applied
-  /// (annualised, in rate units, at the first observation); absent for a
-  /// same-currency underlying.
+  /// Quanto drift adjustment -rho * sigma_S * sigma_FX (annualised, in
+  /// rate units, at the first observation, sigma_S the Black vol at
+  /// `initial_level`); absent for a same-currency underlying. For a
+  /// constant or term vol it is the adjustment applied; for a local-vol
+  /// underlying the simulation applies -rho * sigma_loc(S_t, t) *
+  /// sigma_FX(t) along each path and this is that drift read at the
+  /// initial level, an indication.
   ::flatbuffers::Optional<double> quanto_drift() const {
     return GetOptional<double, double>(VT_QUANTO_DRIFT);
   }
@@ -2063,7 +2099,8 @@ struct StructuredNoteGreeks FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tab
   }
   /// NPV change per +1bp of funding spread: the spread shifted by
   /// +`funding_bump_bp` on the discounting only (the processes drift on
-  /// the plain curve), (V(s + bump) - V0) / funding_bump_bp.
+  /// the plain curve), (V(s + bump) - V0) / funding_bump_bp. With a
+  /// `funding_curve`, a zero spread of +`funding_bump_bp` on that curve.
   ::flatbuffers::Optional<double> funding_dv01() const {
     return GetOptional<double, double>(VT_FUNDING_DV01);
   }
@@ -2077,7 +2114,8 @@ struct StructuredNoteGreeks FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Tab
   /// - rho sigma_S sigma_FX and does not move, its quanto curve is
   /// rebuilt on the shifted note curve) and to the discounting of every
   /// cash flow, the funding spread staying on top; (V(r + bump) - V0) /
-  /// rate_bump_bp.
+  /// rate_bump_bp. With a `funding_curve` the discounting stays on that
+  /// curve and only the drift moves.
   ::flatbuffers::Optional<double> rho() const {
     return GetOptional<double, double>(VT_RHO);
   }
@@ -2292,11 +2330,14 @@ struct StructuredNoteMarketUnderlying FLATBUFFERS_FINAL_CLASS : private ::flatbu
     return GetField<double>(VT_SPOT, 0.0);
   }
   /// Forward level at each observation date: spot x D_div(t) / D_note(t)
-  /// with D_div the process's dividend curve (the QuantoTermStructure for
-  /// a quanto underlying, so the quanto drift is included) and D_note the
-  /// note's discounting curve without the funding spread, both at the
-  /// Actual/365 (Fixed) time t of the simulation grid. This is the level
-  /// the deterministic forward walk of `checks` uses.
+  /// with D_div the dividend curve (for a quanto underlying the
+  /// QuantoTermStructure with sigma_S at `initial_level`, so the quanto
+  /// drift is included: the drift the simulation applies for a constant
+  /// or term vol, an indication for a local-vol underlying, whose quanto
+  /// drift follows the path) and D_note the note's discounting curve
+  /// without the funding spread, both at the Actual/365 (Fixed) time t of
+  /// the simulation grid. This is the level the deterministic forward
+  /// walk of `checks` uses.
   const ::flatbuffers::Vector<double> *forwards() const {
     return GetPointer<const ::flatbuffers::Vector<double> *>(VT_FORWARDS);
   }
@@ -2333,7 +2374,9 @@ struct StructuredNoteMarketUnderlying FLATBUFFERS_FINAL_CLASS : private ::flatbu
   /// `fx_underlying_correlation` as given (correlation with the FX rate
   /// quoted as note-currency units per one unit of the underlying's
   /// currency), so a positive rho gives a negative adjustment. Absent for
-  /// a same-currency underlying.
+  /// a same-currency underlying. For a local-vol underlying the
+  /// simulation applies -rho x sigma_loc(S_t, t) x sigma_FX(t) along each
+  /// path; this figure at the initial level is an indication.
   ::flatbuffers::Optional<double> quanto_drift_bp() const {
     return GetOptional<double, double>(VT_QUANTO_DRIFT_BP);
   }
@@ -2501,7 +2544,9 @@ struct StructuredNoteMarketDiagnostics FLATBUFFERS_FINAL_CLASS : private ::flatb
   const ::flatbuffers::Vector<double> *discount_factors() const {
     return GetPointer<const ::flatbuffers::Vector<double> *>(VT_DISCOUNT_FACTORS);
   }
-  /// Discount factor with the funding spread at each payment date.
+  /// Discount factor the cash flows are discounted with at each payment
+  /// date: `discounting_curve` with the funding spread, or
+  /// `funding_curve` when given.
   const ::flatbuffers::Vector<double> *discount_factors_with_funding() const {
     return GetPointer<const ::flatbuffers::Vector<double> *>(VT_DISCOUNT_FACTORS_WITH_FUNDING);
   }
@@ -4443,7 +4488,9 @@ inline StructuredNoteTermsEchoT::StructuredNoteTermsEchoT(const StructuredNoteTe
         antithetic(o.antithetic),
         brownian_bridge(o.brownian_bridge),
         steps_per_year(o.steps_per_year),
-        local_vol_floor(o.local_vol_floor) {
+        local_vol_floor(o.local_vol_floor),
+        funding_curve(o.funding_curve),
+        scrambles(o.scrambles) {
   underlyings.reserve(o.underlyings.size());
   for (const auto &underlyings_ : o.underlyings) { underlyings.emplace_back((underlyings_) ? new quantra::StructuredNoteTermsUnderlyingT(*underlyings_) : nullptr); }
   events.reserve(o.events.size());
@@ -4476,6 +4523,8 @@ inline StructuredNoteTermsEchoT &StructuredNoteTermsEchoT::operator=(StructuredN
   std::swap(brownian_bridge, o.brownian_bridge);
   std::swap(steps_per_year, o.steps_per_year);
   std::swap(local_vol_floor, o.local_vol_floor);
+  std::swap(funding_curve, o.funding_curve);
+  std::swap(scrambles, o.scrambles);
   return *this;
 }
 
@@ -4513,6 +4562,8 @@ inline void StructuredNoteTermsEcho::UnPackTo(StructuredNoteTermsEchoT *_o, cons
   { auto _e = brownian_bridge(); _o->brownian_bridge = _e; }
   { auto _e = steps_per_year(); _o->steps_per_year = _e; }
   { auto _e = local_vol_floor(); _o->local_vol_floor = _e; }
+  { auto _e = funding_curve(); if (_e) _o->funding_curve = _e->str(); }
+  { auto _e = scrambles(); _o->scrambles = _e; }
 }
 
 inline ::flatbuffers::Offset<StructuredNoteTermsEcho> StructuredNoteTermsEcho::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const StructuredNoteTermsEchoT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -4548,6 +4599,8 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
   auto _brownian_bridge = _o->brownian_bridge;
   auto _steps_per_year = _o->steps_per_year;
   auto _local_vol_floor = _o->local_vol_floor;
+  auto _funding_curve = _o->funding_curve.empty() ? 0 : _fbb.CreateString(_o->funding_curve);
+  auto _scrambles = _o->scrambles;
   return quantra::CreateStructuredNoteTermsEcho(
       _fbb,
       _trade_id,
@@ -4574,7 +4627,9 @@ inline ::flatbuffers::Offset<StructuredNoteTermsEcho> CreateStructuredNoteTermsE
       _antithetic,
       _brownian_bridge,
       _steps_per_year,
-      _local_vol_floor);
+      _local_vol_floor,
+      _funding_curve,
+      _scrambles);
 }
 
 inline StructuredNoteResolvedEventT *StructuredNoteResolvedEvent::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {

@@ -557,6 +557,27 @@ def test_other_rows_are_400(client, data_dir):
     _status(client, request, 404, "NOPE_CURVE")
 
 
+def test_a_foreign_underlying_validates_in_its_own_measure(client, data_dir):
+    """The surface of an underlying quoted in another currency than a note's
+    (a quanto underlying) is validated in its own measure: its own currency's
+    curve as `discounting_curve`, its dividend curve, the Monte Carlo
+    repricing with that drift and those discount factors. No currency rule
+    refuses it, and the currency label changes nothing; it is the measure a
+    note derives that underlying's local vol in."""
+    request = load_json(data_dir / EXAMPLES / "scotia_ndx_svi.json")
+    base = _ok(client, request)
+    foreign = copy.deepcopy(request)
+    foreign["pricing"]["equity"]["equity_underlyings"][0]["currency"] = "EUR"
+    curve = next(c for c in foreign["pricing"]["rates"]["curves"]
+                 if c["id"] == request["discounting_curve"])
+    curve["id"] = "EUR_OWN_CURVE"
+    foreign["discounting_curve"] = "EUR_OWN_CURVE"
+    out = _ok(client, foreign)
+    assert out["simulation"]["verdict"] == base["simulation"]["verdict"]
+    assert [q["mc_price"] for q in out["simulation"]["quotes"]] == \
+        [q["mc_price"] for q in base["simulation"]["quotes"]]
+
+
 def test_the_note_diagnostic_is_gone(client, data_dir):
     """`diagnostics.vanilla_repricing` (0.16.6) is no longer part of the
     note request: the JSON parser refuses the field."""

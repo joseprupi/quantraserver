@@ -2074,10 +2074,11 @@ shared between notes):
 | `capital` | `barrier` in `(0, 1]`, `monitoring` (`European`: tested on the final observation; `DailyClose`: breached when the basket performance is below the barrier on any simulated close), `put_strike` (default 1), `participation` (default 1); when breached the redemption is `1 - participation x max(put_strike - perf_final, 0)`. `knocked_in` is presence-required with `DailyClose` when an event is on or before the valuation date, absent otherwise. |
 | `upside` | Optional: `participation x max(perf_final - strike, 0)`, capped at `cap` when present, added to the redemption when the note is not called. |
 | `maturity_payment_date` | Payment date of the redemption when the note is not called; on or after the final observation. Required. |
-| `discounting_curve`, `funding_spread_bp` | The note-currency curve and a flat continuously compounded zero spread added on top for discounting (default 0). |
+| `discounting_curve`, `funding_spread_bp` | The note-currency risk-free curve (the drift of every note-currency underlying) and a flat continuously compounded zero spread added on top of it for discounting the cash flows (default 0). |
+| `funding_curve` | Optional (since 0.18.0): a note-currency curve in `pricing.rates.curves` the cash flows are discounted on instead, read by date like the others, while the underlyings keep drifting on `discounting_curve`: a term structure of the issuer's funding in place of the flat spread. `funding_spread_bp` must then be 0 or absent (`400` naming both); an unknown id is a `404`. Absent: discounting on `discounting_curve` plus `funding_spread_bp`, as before. |
 | `correlation_id` | A `CorrelationMatrixSpec` whose labels are exactly the basket's ids. Required with two or more underlyings; must be absent with one (a 1 x 1 unit matrix is used). |
 | `correlation_markup` | Optional, finite, in `[-1, 1]`; must be absent with a single underlying. A uniform additive shift of every off-diagonal entry of the matrix before pricing (the desk's correlation mark-up or stress): `rho + correlation_markup` clipped to `[-1, 1]`; when the shifted matrix is not positive semi-definite it is repaired exactly as the Greeks' bump is (eigenvalue clipping, rescaled to unit diagonal) and `terms.correlation_markup_repaired` says so. The simulation, the correlation-limit checks and the Greeks' correlation bump all start from the marked-up matrix. `terms` echoes the mark-up; the `market` diagnostic shows the matrix as supplied (`correlation_base`), the mark-up and the matrix used (`correlation`). |
-| `monte_carlo` | `paths` (presence-required, even with `antithetic`), `seed` (default 42; `> 0` with Sobol), `sequence` (`Sobol` default, or `PseudoRandom`), `antithetic` (default true), `brownian_bridge` (default true; must be false with `PseudoRandom`), `steps_per_year` (required with a surface vol or a `DailyClose` barrier, must be absent otherwise), `local_vol_floor` (optional, `> 0`, only with a surface vol: the local vol simulated is `max(Dupire, floor)` and a read QuantLib would refuse takes the floor instead of a 400; see "Local vol floor"). |
+| `monte_carlo` | `paths` (presence-required, even with `antithetic`), `seed` (default 42; `> 0` with Sobol and SobolScrambled), `sequence` (`Sobol` default, `PseudoRandom`, or `SobolScrambled` with `scrambles`, see "Random numbers" under "Pricing conventions"), `scrambles` (required with `SobolScrambled`, `>= 2`, `paths` a multiple of `scrambles`, of `2 x scrambles` with `antithetic`; must be absent otherwise), `antithetic` (default true), `brownian_bridge` (default true; must be false with `PseudoRandom`), `steps_per_year` (required with a surface vol or a `DailyClose` barrier, must be absent otherwise), `local_vol_floor` (optional, `> 0`, only with a surface vol: the local vol simulated is `max(Dupire, floor)` and a read QuantLib would refuse takes the floor instead of a 400; see "Local vol floor"). |
 
 Top-level: `greeks` (see "Greeks") and `diagnostics` (`market`,
 `decomposition`, `checks`, `distribution`, `timing`, each false by default,
@@ -2112,14 +2113,14 @@ One row per note, in request order.
 
 | Field | Meaning |
 | --- | --- |
-| `npv`, `npv_pct_of_notional`, `standard_error` | The price in the note currency, as a percentage of the notional, and its Monte Carlo standard error (absent when nothing was simulated). |
+| `npv`, `npv_pct_of_notional`, `standard_error` | The price in the note currency, as a percentage of the notional, and its Monte Carlo standard error (absent when nothing was simulated; with `SobolScrambled` the standard error of the replicate means, a real error estimate; with `Sobol` an indication only). |
 | `paths`, `seed`, `status` | Paths simulated (0 for a `Called` / `Matured` note), the seed, `Alive` / `Called` / `Matured`. |
 | `legs` | `bond_redemption`, `coupons`, `capital_loss` (`<= 0`), each `{pv, standard_error}`; the three sum to `npv`. `upside` is in `bond_redemption`. |
 | `event_probabilities[]` | Per simulated event: `p_call` (present iff `autocall_trigger`), `p_coupon` (present iff a coupon test), both "alive at this event and the test holds". |
 | `p_barrier_breach`, `expected_life_years` | Breach probability; `E[t]` of the call (or the final observation), Actual/365 (Fixed) from the valuation date. |
 | `terms` | Every booked field as understood, defaults filled, each event flagged `accrual_only` / `final` (the last event) / `is_final` (the request's maturity-only marker) / `resolved_from_history`. Check it before trusting the price. |
 | `seasoning` | How the past was resolved: per past event the levels, performances, basket performance, call and coupon outcomes, coupon paid, memory after; `memory_carried` into the simulation; `next_event_index`; for a decided note `known_payment_date` and `known_payment`. |
-| `model` | Per underlying `vol_shape`, `local_vol`, `quanto_drift` (rate units, at the first observation); `observation_dates_only`, `time_steps`, `time_grid`, `sequence_dimension`. |
+| `model` | Per underlying `vol_shape`, `local_vol`, `quanto_drift` (rate units, at the first observation, `sigma_S` the Black vol at `initial_level`: the drift applied for a constant or term vol, an indication for a local-vol underlying, whose quanto drift follows the path); `observation_dates_only`, `time_steps`, `time_grid`, `sequence_dimension`. |
 | `greeks` | The bump-and-reprice sensitivities below, present iff `greeks` was in the request. |
 | `market`, `decomposition`, `checks`, `distribution`, `timing` | The diagnostic blocks below, each present iff its flag was set and something was simulated. |
 
@@ -2132,9 +2133,11 @@ are the contract (they are also the doc comments of
 
 `market` (deterministic, no simulation): `observation_dates` (the simulated
 dated events); per underlying `spot`, `forwards[]` = `spot x D_div(t) /
-D_note(t)` with `D_div` the process's dividend curve (the
-`QuantoTermStructure` for a quanto underlying, so the quanto drift is in the
-forward) and `D_note` the discounting curve without the funding spread, at
+D_note(t)` with `D_div` the dividend curve (for a quanto underlying the
+`QuantoTermStructure` with `sigma_S` at `initial_level`, so the quanto drift
+is in the forward: the simulated one for a constant or term vol, an
+indication for a local-vol underlying) and `D_note` the discounting curve
+without the funding spread, at
 the grid time `t`; `implied_dividend_yields[]` and `implied_rates[]`, the
 continuously compounded rates `-ln(D(t_j) / D(t_{j-1})) / (t_j - t_{j-1})`
 of the underlying's own dividend curve and of its own currency's rate curve
@@ -2147,7 +2150,9 @@ the quanto block's `fx_underlying_correlation` as given and the vols to the
 final simulated observation date (`sigma_S` at `initial_level`, `sigma_FX`
 at the FX spot). `payment_dates` = the simulated events' payment
 dates followed by `maturity_payment_date` when it differs, with
-`discount_factors` (plain curve) and `discount_factors_with_funding`.
+`discount_factors` (plain curve) and `discount_factors_with_funding` (the
+discount factors the cash flows use: with the funding spread, or on
+`funding_curve` when given).
 `correlation_labels` / `correlation` = the matrix as used, row-major, in the
 note's underlying order (`[1]` for a single underlying; the supplied matrix
 is never repaired: one that is not positive semi-definite is a `400` at
@@ -2252,11 +2257,11 @@ echoed in the block.
 | --- | --- |
 | `underlyings[].delta` | NPV change per +1 % of the spot: central difference, the spot quote bumped to `spot x (1 +/- spot_bump)`, `(V+ - V-) / (2 spot_bump) x 0.01`. Only the spot moves: the initial level (strike fixing), the dividend curve and the volatility stay (sticky strike for a surface, whose local vol is unchanged in absolute strike). |
 | `underlyings[].gamma` | Change of `delta` per +1 % of the spot: `(V+ - 2 V0 + V-) / spot_bump^2 x 0.01^2`. |
-| `underlyings[].vega` | NPV change per +1 vol point: the underlying's Black volatility rebuilt with every value shifted by `+vol_bump` (the constant, every node of a term vol, every entry of a strike x expiry surface, from which the Dupire local vol is re-derived), `(V(sigma + vol_bump) - V0) / vol_bump x 0.01`. For a quanto underlying the shifted vol also enters the quanto drift `-rho sigma_S sigma_FX`. |
+| `underlyings[].vega` | NPV change per +1 vol point: the underlying's Black volatility rebuilt with every value shifted by `+vol_bump` (the constant, every node of a term vol, every entry of a strike x expiry surface, from which the Dupire local vol is re-derived), `(V(sigma + vol_bump) - V0) / vol_bump x 0.01`. For a quanto underlying the shifted vol also enters the quanto drift `-rho sigma_S sigma_FX` (for a local-vol underlying through the re-derived local vol along the path). |
 | `correlation_sensitivity` | NPV change per +0.01 on every off-diagonal correlation: every entry shifted by `+correlation_bump` and clipped to `[-1, 1]`, `(V(rho + bump) - V0) / correlation_bump x 0.01`. Absent for a single underlying. A worst-of structure is long correlation (its coupons and calls become likelier, its put cheaper), so it is normally positive. With a `correlation_markup` the bump is applied on top of the marked-up matrix. |
 | `correlation_bump_repaired`, `correlation_bumped` | When the bumped matrix is not positive semi-definite (smallest eigenvalue below `-1e-10`) it is repaired before the run: `V diag(max(lambda, 0)) V^T` (`SymmetricSchurDecomposition`), rescaled to unit diagonal; the flag says so and `correlation_bumped` is the matrix actually used (row-major, underlying order, after clipping and any repair). A 2 x 2 matrix never needs the repair; a singular 3 x 3 one bumped uniformly does. Absent / `false` for a single underlying. |
-| `funding_dv01` | NPV change per +1 bp of funding spread: `funding_spread_bp + funding_bump_bp` on the discounting only (the processes still drift on the plain curve), `(V(s + bump) - V0) / funding_bump_bp`. Negative for any note that pays. |
-| `rho` | NPV change per +1 bp parallel move of `discounting_curve`: a continuously compounded zero spread of `+rate_bump_bp` (`ZeroSpreadedTermStructure`, Actual/365 (Fixed)) on the note curve, used both as the processes' risk-free curve and under the funding spread for discounting, `(V(r + bump) - V0) / rate_bump_bp`. A note-currency underlying's forward rises with it; a quanto underlying's drift `r_local - q - rho sigma_S sigma_FX` does not move (its quanto curve is rebuilt on the shifted note curve, which cancels), so for a quanto basket `rho` is mostly the discounting. |
+| `funding_dv01` | NPV change per +1 bp of funding spread: `funding_spread_bp + funding_bump_bp` on the discounting only (the processes still drift on the plain curve), `(V(s + bump) - V0) / funding_bump_bp`; with a `funding_curve`, a zero spread of `+funding_bump_bp` on that curve. Negative for any note that pays. |
+| `rho` | NPV change per +1 bp parallel move of `discounting_curve`: a continuously compounded zero spread of `+rate_bump_bp` (`ZeroSpreadedTermStructure`, Actual/365 (Fixed)) on the note curve, used both as the processes' risk-free curve and under the funding spread for discounting, `(V(r + bump) - V0) / rate_bump_bp`. A note-currency underlying's forward rises with it; a quanto underlying's drift `r_local - q - rho sigma_S sigma_FX` does not move (its quanto curve is rebuilt on the shifted note curve, which cancels), so for a quanto basket `rho` is mostly the discounting. With a `funding_curve` the discounting stays on it and `rho` is the drift only. A quanto underlying on a surface (local vol) runs on its own curves and does not move either. |
 
 Each bumped run adds a `timing` stage when `timing` is on:
 `greek_spot_up_<id>`, `greek_spot_down_<id>`, `greek_vol_<id>` per
@@ -2275,9 +2280,23 @@ there is no adapter around the original object).
 - Model: per underlying a `GeneralizedBlackScholesProcess(spot, dividend',
   r_note, vol)` where `r_note` is `discounting_curve` without the funding
   spread and `dividend'` is the underlying's dividend curve, or for a quanto
-  underlying the `QuantoTermStructure(dividend, riskFree = r_note, foreign =
-  quanto.discounting_curve, sigma_S at initial_level, sigma_FX at the FX
-  spot, rho)`, so the drift is `r_local - q - rho sigma_S sigma_FX`. `rho` is
+  underlying with a constant or term vol the `QuantoTermStructure(dividend,
+  riskFree = r_note, foreign = quanto.discounting_curve, sigma_S at
+  initial_level, sigma_FX at the FX spot, rho)`, so the drift is `r_local -
+  q - rho sigma_S sigma_FX`. A quanto underlying on a strike-dependent vol
+  (since 0.18.0) is simulated on its own curves, `r_local` =
+  `quanto.discounting_curve` and its dividend curve `q`: its Dupire local
+  vol is derived on them (the measure the surface was built in, the one
+  `/validate-vol-surface` checks with `discounting_curve` = that curve),
+  and its log-Euler drift is `r_local(t) - q(t) - rho sigma_loc(t, S_t)
+  sigma_FX(t) - sigma_loc(t, S_t)^2 / 2`, the quanto term read at the
+  simulated level on every step; `r_local` and `q` are the continuous
+  forward rates over `[t, t + 1e-4]` (QuantLib's own drift reads) and
+  `sigma_FX(t)` is the FX vol's forward vol over the same interval (the FX
+  vol is a term structure, no FX smile). Up to 0.17.6 the local vol of such
+  an underlying was derived on the note curve and the quanto-adjusted
+  dividend, and its quanto drift was the deterministic one read at
+  `initial_level`. `rho` is
   `quanto.fx_underlying_correlation`, used as given: the correlation between
   the underlying's returns and the returns of the FX rate quoted as
   note-currency units per one unit of the underlying's currency (USD per CHF
@@ -2387,22 +2406,43 @@ there is no adapter around the original object).
 - Random numbers: `Sobol` + `brownian_bridge` = `SobolBrownianBridgeRsg`
   (Diagonal ordering, JoeKuoD7 direction integers); `Sobol` without the
   bridge = `SobolRsg` with JoeKuoD7 through the inverse normal;
-  `PseudoRandom` = Mersenne Twister. The dimension is `underlyings x steps`,
-  consumed time-major; the antithetic path negates every draw and the pair
-  is one sample of the standard error. The Python reference
-  (`tests/contract/ql_reference.py`) reproduces the stream, so the gate
-  compares the two to the print precision.
+  `PseudoRandom` = Mersenne Twister. `SobolScrambled` (since 0.18.0):
+  `scrambles` independent Owen scrambles of the same Sobol points
+  (QuantLib `Burley2020SobolBrownianBridgeRsg` with the bridge,
+  `Burley2020SobolRsg` through the inverse normal without), replicate `r`
+  scrambled with seed `splitmix64(splitmix64(seed) + r) mod 2^32`, each
+  pricing `paths / scrambles` paths from the start of its sequence. The
+  dimension is `underlyings x steps`, consumed time-major; the antithetic
+  path negates every draw and the pair is one sample of the standard error.
+  The JoeKuoD7 table holds 1,900 dimensions: beyond them QuantLib draws the
+  direction integers at random from `seed` (the only place a Sobol `seed`
+  changes the stream), up to 21,200 dimensions; a `Sobol` or
+  `SobolScrambled` note needing more is a `400` naming `monte_carlo`. The
+  Python reference (`tests/contract/ql_reference.py`) reproduces the
+  stream, so the gate compares the two to the print precision.
 - Discounting: every cash flow at its payment date on
   `ZeroSpreadedTermStructure(discounting_curve, funding_spread_bp / 1e4,
-  Continuous, Annual, Actual/365 (Fixed))`; the processes drift on the plain
-  curve.
+  Continuous, Annual, Actual/365 (Fixed))`, or on `funding_curve` when
+  given; the processes drift on the plain `discounting_curve`.
 - Seasoning: events on or before the valuation date are resolved from
   `historical_levels` through the same walk; a note the past already decided
   is not simulated (`npv` = the known payment discounted when it is still
   ahead, 0 otherwise, `paths = 0`). A past Phoenix coupon paid after the
   valuation date is added to an `Alive` note's NPV with zero standard error.
 - Standard errors are the sample standard error of the (antithetic)
-  estimator; with Sobol it is an indication, not a confidence bound.
+  estimator; with Sobol it is an indication, not a confidence bound. With
+  `SobolScrambled` the sample is the replicate: the price is the mean of
+  the `scrambles` replicate means and the standard error their standard
+  deviation over `sqrt(scrambles)`, a randomised quasi-Monte Carlo error
+  estimate (the running means of `checks` are taken after a quarter, half
+  and three quarters of the replicates; the Greeks' standard errors are
+  over the replicate differences).
+- Discrete dividends: the note simulates on the dividend curve only. A
+  `discrete_dividends[]` entry of an underlying's `EquityUnderlyingSpec`
+  with an ex-date after the valuation date is a `400` naming the underlying
+  and the entry (up to 0.17.6 it was ignored without a word); give the
+  dividends through the dividend yield curve. Past ex-dates are accepted
+  and change nothing.
 
 ### Rejected requests
 
@@ -2430,8 +2470,12 @@ not finite or outside `[-1, 1]`, or given with a single underlying; a
 `DailyClose` barrier or a
 surface vol without `steps_per_year`, `steps_per_year` with constant / term
 vols and a European barrier, or 0; `knocked_in` missing when required or
-present otherwise; odd `paths` with `antithetic`; Sobol `seed` 0;
-`brownian_bridge` with `PseudoRandom`; `upside.strike` / `participation`
+present otherwise; odd `paths` with `antithetic`; Sobol or SobolScrambled
+`seed` 0; `scrambles` missing, below 2 or given with another sequence, or
+`paths` that do not split into them; a Sobol or SobolScrambled run needing
+more than 21,200 dimensions (`underlyings x steps`); `funding_curve` with a
+non-zero `funding_spread_bp`; a discrete dividend after the valuation date
+on an underlying; `brownian_bridge` with `PseudoRandom`; `upside.strike` / `participation`
 missing or `cap <= 0`; a surface whose local vol cannot be evaluated along
 the paths without `local_vol_floor` (names the vol ids and the remedy: the
 surface is not arbitrage-free where the paths went); `local_vol_floor` not
@@ -2449,8 +2493,9 @@ curve, FX spot or correlation id is a `404`.
 ### Known limits
 
 Composite (non-quanto) foreign underlyings are not supported (the FX rate
-is not simulated); the funding spread is flat (use a funding curve as
-`discounting_curve` for a term structure); best-of / average baskets have
+is not simulated); a term structure of funding goes in `funding_curve`
+(the flat `funding_spread_bp` otherwise); there is no FX smile in the
+quanto drift (the FX vol is a term structure); best-of / average baskets have
 no weights; issuer-callable notes (Longstaff-Schwartz), lookbacks, coupon
 floors, FX-settled notes and scripted payoffs are out of scope; paths are
 not shared across the notes of one request; the correlation sensitivity is
@@ -3204,11 +3249,11 @@ between the calibration and the note.
 | Field | Meaning |
 |---|---|
 | `volatility_id` | The surface under test: an equity Black vol in `pricing.volatility.vol_surfaces`. |
-| `underlying_id`, `discounting_curve` | The spot and dividend curve of the `EquityUnderlyingSpec`, and the risk-free curve of its currency: the market a structured note on it simulates in. |
+| `underlying_id`, `discounting_curve` | The spot and dividend curve of the `EquityUnderlyingSpec`, and the risk-free curve of its currency: the market a structured note on it simulates in. For an underlying a note pays in another currency (a `quanto` block), give that underlying's own currency curve (the note's `quanto.discounting_curve`): since 0.18.0 the note derives the underlying's local vol on exactly these curves, so the simulation check reprices the vanillas on the local vol the note uses; the quanto drift term the note adds on top (`-rho sigma_loc sigma_FX`) is not part of the check. No currency rule refuses a foreign underlying here. |
 | `quotes`, `filter` | The `OptionQuoteSheet` and `QuoteFilter` of `/calibrate-vol-surface`, same per-line rules; `quotes.underlying_id` must be `underlying_id`. Per expiry the out-of-the-money side (call iff `K ≥ F`) of every line that passes, kept when its mid is at least `1e-5 x spot` and has a Black-76 implied vol; an expiry with fewer than `min_quotes_per_expiry` such quotes is reported and left out. |
 | `forwards` | Optional. Absent: per expiry `DF = D(T)` on `discounting_curve` and `F = S D_div(T) / D(T)` — what a note simulates. Present: the sheet's `F` and `DF` per listed expiry (unlisted expiries dropped), on curves built from them as `/calibrate-vol-surface` builds them, so the numbers are the calibrate-time ones. |
 | `checks` | `fit` (default true), `arbitrage` (default true), `simulation` (default false); at least one. `arbitrage_grid` (default false, only with `arbitrage`, `400` otherwise): also return every point the local vol scan evaluated (`arbitrage.local_vol_grid`). |
-| `simulation` | `MonteCarloSpec`, the structured note's table and rules: `paths`, `seed`, `sequence`, `antithetic`, `brownian_bridge`, `steps_per_year` (required for a strike-dependent surface, absent for a constant or term vol), `local_vol_floor` (optional). Required iff `checks.simulation`. |
+| `simulation` | `MonteCarloSpec`, the structured note's table and rules: `paths`, `seed`, `sequence` (`SobolScrambled` with `scrambles` gives every repriced quote a randomised quasi-Monte Carlo standard error), `antithetic`, `brownian_bridge`, `steps_per_year` (required for a strike-dependent surface, absent for a constant or term vol), `local_vol_floor` (optional). Required iff `checks.simulation`. |
 | `bands` | Edges of the summary table: moneyness `K / F` and time to expiry in years, each strictly increasing, finite, `> 0`. Defaults above. |
 
 ### Response

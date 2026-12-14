@@ -4996,7 +4996,7 @@ def calibrate_swaption_vol_ql(request: dict) -> dict:
 # SobolBrownianBridgeRsg(assets, steps) with QuantLib's defaults (Diagonal
 # ordering, JoeKuoD7 direction integers, seed 0) -- the engine passes the
 # request's seed, which QuantLib only uses for Sobol dimensions beyond the
-# 1898 tabulated ones, so the stream is the same for every seed at these
+# 1,900 tabulated ones, so the stream is the same for every seed at these
 # dimensions. Sobol without bridge: InverseCumulativeRsg<SobolRsg(dim, seed,
 # JoeKuoD7), InverseCumulativeNormal>. PseudoRandom: InverseCumulativeRsg<
 # RandomSequenceGenerator<MersenneTwister(seed)>, InverseCumulativeNormal>.
@@ -5721,12 +5721,90 @@ def _sn_simulation_times(as_of: ql.Date, dates: list, steps_per_year):
     return times, index_of
 
 
+_MASK64 = (1 << 64) - 1
+
+
+def _sn_splitmix64(x: int) -> int:
+    """SplitMix64 (the engine's src/mc/path_engine.cpp ScrambleSeed)."""
+    z = (x + 0x9E3779B97F4A7C15) & _MASK64
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return z ^ (z >> 31)
+
+
+def _sn_scramble_seed(seed: int, replicate: int) -> int:
+    """Scramble seed of replicate `replicate` of a SobolScrambled run:
+    splitmix64(splitmix64(seed) + replicate) mod 2^32."""
+    return _sn_splitmix64((_sn_splitmix64(seed) + replicate) & _MASK64) & 0xFFFFFFFF
+
+
+def _sn_diagonal_order(factors: int, steps: int):
+    """QuantLib's SobolBrownianGenerator Diagonal ordering (fillByDiagonal in
+    ql/models/marketmodels/browniangenerators/sobolbrowniangenerator.cpp):
+    M[factor][step] = the Sobol dimension feeding that factor's step."""
+    m = [[0] * steps for _ in range(factors)]
+    i0 = j0 = i = j = 0
+    counter = 0
+    while counter < factors * steps:
+        m[i][j] = counter
+        counter += 1
+        if i == 0 or j == steps - 1:
+            # a diagonal is complete: the next starts at the next factor's
+            # first step, or (past the last factor) one step further along
+            # the last factor's path
+            if i0 < factors - 1:
+                i0, j0 = i0 + 1, 0
+            else:
+                i0, j0 = factors - 1, j0 + 1
+            i, j = i0, j0
+        else:
+            i, j = i - 1, j + 1
+    return m
+
+
+def _sn_bridged_source(next_gaussians, factors: int, steps: int):
+    """SobolBrownianGeneratorBase::nextPath / nextStep on a Gaussian sequence
+    generator: each factor's variates taken in the Diagonal order, Brownian-
+    bridged over `steps` unit steps, returned time-major (step by step, the
+    factors of a step together)."""
+    order = _sn_diagonal_order(factors, steps)
+    bridge = ql.BrownianBridge(steps)
+
+    def draw():
+        sample = next_gaussians()
+        bridged = [list(bridge.transform(ql.DoubleVector([sample[order[f][s]]
+                                                          for s in range(steps)])))
+                   for f in range(factors)]
+        out = []
+        for s in range(steps):
+            for f in range(factors):
+                out.append(bridged[f][s])
+        return out
+    return draw
+
+
 def _sn_gaussian_source(sequence: str, brownian_bridge: bool, seed: int,
-                        assets: int, steps: int):
+                        assets: int, steps: int, replicate: int = 0):
     """The engine's Gaussian sequence generator (src/mc/path_engine.h);
     returns a callable producing one time-major vector of dimension
-    assets x steps per call."""
+    assets x steps per call. `replicate` selects the scramble of a
+    SobolScrambled run (ignored otherwise)."""
     dimension = assets * steps
+    if sequence == "SobolScrambled":
+        # Burley (2020) hash-based Owen scrambling of the JoeKuoD7 Sobol
+        # sequence, one scramble seed per replicate; with the bridge the
+        # engine's Burley2020SobolBrownianBridgeRsg, whose ordering and
+        # bridge are reproduced on the scrambled Gaussians (the bindings'
+        # bridge generator takes no seeds).
+        rsg = ql.InvCumulativeBurley2020SobolGaussianRsg(
+            ql.Burley2020SobolRsg(dimension, seed, ql.SobolRsg.JoeKuoD7,
+                                  _sn_scramble_seed(seed, replicate)))
+
+        def gaussians():
+            return list(rsg.nextSequence().value())
+        if brownian_bridge:
+            return _sn_bridged_source(gaussians, assets, steps)
+        return gaussians
     if sequence == "Sobol":
         if brownian_bridge:
             # Diagonal ordering and JoeKuoD7 as the engine; the seed enters
@@ -5869,6 +5947,10 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
     antithetic = bool(mc.get("antithetic", True))
     brownian_bridge = bool(mc.get("brownian_bridge", True))
     steps_per_year = mc.get("steps_per_year")
+    # SobolScrambled: `scrambles` independent scrambles of the sequence, each
+    # an equal share of the paths; the statistics are over the replicate
+    # means (randomised quasi-Monte Carlo).
+    replicates = int(mc["scrambles"]) if sequence == "SobolScrambled" else 1
 
     # --- market -------------------------------------------------------------
     def curve(curve_id, what):
@@ -5876,7 +5958,13 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
         return _sn_on_simulation_axis(build_curve_from_json(spec, as_of, request), as_of, curve_id)
 
     note_curve = curve(note["discounting_curve"], "Discounting curve")
-    spreaded = _sn_spreaded(note_curve, float(note.get("funding_spread_bp", 0.0)) * 1.0e-4)
+    # `funding_curve` (when given) discounts the cash flows in place of the
+    # note curve plus the flat funding spread; the drift stays on the note
+    # curve either way.
+    funding_curve = (curve(note["funding_curve"], "Funding curve")
+                     if note.get("funding_curve") else None)
+    spreaded = (funding_curve if funding_curve is not None else
+                _sn_spreaded(note_curve, float(note.get("funding_spread_bp", 0.0)) * 1.0e-4))
 
     def df(d):
         return 1.0 if d <= as_of else spreaded.discount(d, True)
@@ -5966,7 +6054,7 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
     lv_floor = None if lv_floor is None else float(lv_floor)
 
     def make_asset(spot_handle, dividend, risk_free, vol, exact, flat_lv=False, lv_range=None,
-                   lv_bands=None):
+                   lv_bands=None, quanto=None):
         """One simulated asset: the GeneralizedBlackScholesProcess(spot,
         dividend, riskFree, vol) and, for a strike x expiry surface, the
         engine's edge-clamped Dupire local vol (src/mc/basket_model.h):
@@ -5976,7 +6064,13 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
         minStrike / maxStrike when given) and, with
         `flat_lv` (local_vol_time_extrapolation FlatLocalVol), at the time
         clamped to maxTime - 1e-3 (maxTime the Black surface's last expiry
-        as a year fraction; no clamp when maxTime <= 2e-3)."""
+        as a year fraction; no clamp when maxTime <= 2e-3).
+
+        `quanto` = (fx_vol, fx_spot, rho) for a quanto underlying simulated
+        as local vol (src/mc/basket_model.h QuantoLocalVolProcess):
+        `dividend` and `risk_free` are then the underlying's own curves (the
+        local vol is derived in its own measure) and the drift carries
+        -rho sigma_loc(t, S) sigma_FX(t) on top."""
         python_surface = isinstance(vol, (_SliceSurface, _ShiftedSurface, _SsviSurface))
         a = {"process": None if python_surface else
              ql.GeneralizedBlackScholesProcess(spot_handle, dividend, risk_free, vol),
@@ -6009,6 +6103,7 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
                 for bt, lo, hi in lv_bands:
                     lo_m, hi_m = lo * math.exp(1.0e-3), hi * math.exp(-1.0e-3)
                     a["bands"].append((bt, lo_m, hi_m) if lo_m < hi_m else (bt, lo, hi))
+            a["quanto"] = quanto
             a["t_cap"] = sys.float_info.max
             if flat_lv:
                 max_time = vol.maxTime()
@@ -6016,10 +6111,20 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
                     a["t_cap"] = max_time - 1.0e-3
         return a
 
+    def asset_of(u, spot_handle, vol, dividend, risk_free):
+        """The engine's BasketAsset of underlying `u`: on the note curve and
+        the (quanto) dividend curve, except a quanto underlying simulated as
+        local vol, which runs on its own curves with the path-dependent
+        quanto drift."""
+        if u["quanto"] and not u["exact"]:
+            return make_asset(spot_handle, u["plain_dividend"], u["local_curve"], vol, False,
+                              u["flat_lv"], u["lv_range"], u["lv_bands"],
+                              (u["fx_vol"], u["fx_spot"], u["rho"]))
+        return make_asset(spot_handle, dividend, risk_free, vol, u["exact"],
+                          u["flat_lv"], u["lv_range"], u["lv_bands"])
+
     def base_assets():
-        return [make_asset(u["spot_handle"], u["dividend"], note_curve, u["vol"], u["exact"],
-                           u["flat_lv"], u["lv_range"], u["lv_bands"])
-                for u in und]
+        return [asset_of(u, u["spot_handle"], u["vol"], u["dividend"], note_curve) for u in und]
 
     # --- events ---------------------------------------------------------------
     events = note["events"]
@@ -6306,7 +6411,6 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
             return acc
 
         def simulate(assets, matrix, disc, rec=None, capture=None):
-            draw = _sn_gaussian_source(sequence, brownian_bridge, seed, n_u, steps)
             all_exact = all(a["exact"] for a in assets)
             if all_exact:
                 proc_array = ql.StochasticProcessArray([a["process"] for a in assets], matrix)
@@ -6332,11 +6436,24 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
                     lo, hi = _sn_band_at(a["bands"], tc)
                 sigma = a["lv"].localVol(tc, min(max(x, lo), hi), True)
                 t1 = t0 + 0.0001
-                drift = (a["risk_free"].forwardRate(t0, t1, ql.Continuous, ql.NoFrequency,
-                                                    True).rate()
-                         - a["dividend"].forwardRate(t0, t1, ql.Continuous, ql.NoFrequency,
-                                                     True).rate()
-                         - 0.5 * sigma * sigma)
+                if a["quanto"] is not None:
+                    # QuantoLocalVolProcess::drift: the quanto term on the
+                    # local vol at the simulated level and the FX vol's
+                    # forward vol over [t, t + 1e-4]
+                    fx_vol, fx_spot, rho = a["quanto"]
+                    s_fx = math.sqrt(fx_vol.blackForwardVariance(t0, t1, fx_spot, True) / 0.0001)
+                    drift = (a["risk_free"].forwardRate(t0, t1, ql.Continuous, ql.NoFrequency,
+                                                        True).rate()
+                             - a["dividend"].forwardRate(t0, t1, ql.Continuous, ql.NoFrequency,
+                                                         True).rate()
+                             - rho * sigma * s_fx
+                             - 0.5 * sigma * sigma)
+                else:
+                    drift = (a["risk_free"].forwardRate(t0, t1, ql.Continuous, ql.NoFrequency,
+                                                        True).rate()
+                             - a["dividend"].forwardRate(t0, t1, ql.Continuous, ql.NoFrequency,
+                                                         True).rate()
+                             - 0.5 * sigma * sigma)
                 return x * math.exp(drift * dt + (sigma * math.sqrt(dt)) * dz)
 
             def evolve(dw):
@@ -6386,26 +6503,52 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
                                 "means": means, "standard_errors": ses})
 
             slot = 0
-            for s in range(samples):
-                dw = draw()
-                acc = one_path(evolve(dw), disc, rec, slot)
-                slot += 1
-                if capture is not None:
-                    capture.append(acc[A_TOTAL])
-                if antithetic:
-                    acc_anti = one_path(evolve([-x for x in dw]), disc, rec, slot)
+            per_replicate = samples // replicates
+            rep_quarter, rep_half, rep_three = (replicates // 4, replicates // 2,
+                                                (3 * replicates) // 4)
+            for r in range(replicates):
+                draw = _sn_gaussian_source(sequence, brownian_bridge, seed, n_u, steps, r)
+                rep_total = [0.0] * n_acc
+                for s in range(per_replicate):
+                    dw = draw()
+                    acc = one_path(evolve(dw), disc, rec, slot)
                     slot += 1
                     if capture is not None:
-                        capture.append(acc_anti[A_TOTAL])
-                    acc = [0.5 * (a + b) for a, b in zip(acc, acc_anti)]
-                for k in range(n_acc):
-                    total[k] += acc[k]
-                    total_sq[k] += acc[k] * acc[k]
-                done = s + 1
-                maybe_record(done, quarter, 0.25)
-                maybe_record(done, half, 0.5)
-                maybe_record(done, three_quarters, 0.75)
-            mean, se = statistics(samples)
+                        capture.append(acc[A_TOTAL])
+                    if antithetic:
+                        acc_anti = one_path(evolve([-x for x in dw]), disc, rec, slot)
+                        slot += 1
+                        if capture is not None:
+                            capture.append(acc_anti[A_TOTAL])
+                        acc = [0.5 * (a + b) for a, b in zip(acc, acc_anti)]
+                    if replicates == 1:
+                        for k in range(n_acc):
+                            total[k] += acc[k]
+                            total_sq[k] += acc[k] * acc[k]
+                        done = s + 1
+                        maybe_record(done, quarter, 0.25)
+                        maybe_record(done, half, 0.5)
+                        maybe_record(done, three_quarters, 0.75)
+                    else:
+                        for k in range(n_acc):
+                            rep_total[k] += acc[k]
+                if replicates > 1:
+                    # one replicate = one sample of the statistics: its mean
+                    for k in range(n_acc):
+                        m = rep_total[k] / float(per_replicate)
+                        total[k] += m
+                        total_sq[k] += m * m
+                    done = r + 1
+                    for at, fraction in ((rep_quarter, 0.25), (rep_half, 0.5),
+                                         (rep_three, 0.75)):
+                        if done != at or at == 0:
+                            continue
+                        if running and running[-1]["samples"] == at * per_replicate:
+                            continue
+                        means, ses = statistics(at)
+                        running.append({"fraction": fraction, "samples": at * per_replicate,
+                                        "means": means, "standard_errors": ses})
+            mean, se = statistics(samples if replicates == 1 else replicates)
             return {"mean": mean, "standard_error": se, "running_means": running}
 
         return simulate
@@ -6641,8 +6784,19 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
         funding_bp = float(note.get("funding_spread_bp", 0.0))
 
         def sample_values(totals, disc):
-            return [(0.5 * (totals[2 * s] + totals[2 * s + 1]) if antithetic else totals[s])
-                    + disc["known_total"] for s in range(samples)]
+            v = [(0.5 * (totals[2 * s] + totals[2 * s + 1]) if antithetic else totals[s])
+                 + disc["known_total"] for s in range(samples)]
+            if replicates == 1:
+                return v
+            # SobolScrambled: one value per replicate, the mean of its samples
+            per_replicate = samples // replicates
+            out = []
+            for r in range(replicates):
+                total = 0.0
+                for s in range(r * per_replicate, (r + 1) * per_replicate):
+                    total += v[s]
+                out.append(total / float(per_replicate))
+            return out
 
         def difference_statistics(d):
             n = float(len(d))
@@ -6673,8 +6827,7 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
                     dividend = ql.YieldTermStructureHandle(ql.QuantoTermStructure(
                         u["plain_dividend"], risk_free, u["local_curve"], vol, u["level"],
                         u["fx_vol"], u["fx_spot"], u["rho"]))
-                assets.append(make_asset(spot, dividend, risk_free, vol, u["exact"],
-                                         u["flat_lv"], u["lv_range"], u["lv_bands"]))
+                assets.append(asset_of(u, spot, vol, dividend, risk_free))
             totals = []
             simulate(assets, matrix, disc, None, totals)
             return sample_values(totals, disc)
@@ -6707,13 +6860,17 @@ def structured_note_ql(request: dict, index: int = 0, _vanilla_options=None) -> 
             cs, cs_se = difference(corr_up, base_values, 0.01 / dr)
             greeks["correlation_sensitivity"] = cs
             greeks["correlation_sensitivity_standard_error"] = cs_se
-        funded = discounting_on(_sn_spreaded(note_curve, (funding_bp + funding_bump_bp) * 1.0e-4))
+        funded = discounting_on(
+            _sn_spreaded(funding_curve, funding_bump_bp * 1.0e-4) if funding_curve is not None
+            else _sn_spreaded(note_curve, (funding_bp + funding_bump_bp) * 1.0e-4))
         fund_up = bumped_run(None, 1.0, None, note_curve, False, correlation, funded)
         greeks["funding_dv01"], greeks["funding_dv01_standard_error"] = difference(
             fund_up, base_values, 1.0 / funding_bump_bp)
         shifted_note = ql.YieldTermStructureHandle(
             _sn_spreaded(note_curve, rate_bump_bp * 1.0e-4))
-        shifted = discounting_on(_sn_spreaded(shifted_note, funding_bp * 1.0e-4))
+        # with a funding curve the discounting does not move with the note curve
+        shifted = (base if funding_curve is not None
+                   else discounting_on(_sn_spreaded(shifted_note, funding_bp * 1.0e-4)))
         rate_up = bumped_run(None, 1.0, None, shifted_note, True, correlation, shifted)
         greeks["rho"], greeks["rho_standard_error"] = difference(
             rate_up, base_values, 1.0 / rate_bump_bp)

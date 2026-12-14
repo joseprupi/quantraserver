@@ -98,6 +98,12 @@ table StructuredNoteTermsEcho {
     steps_per_year:uint = null;
     /// The request's `monte_carlo.local_vol_floor`; absent when none.
     local_vol_floor:double = null;
+    /// The request's `funding_curve`; absent when none (discounting on
+    /// `discounting_curve` plus `funding_spread_bp`).
+    funding_curve:string;
+    /// The request's `monte_carlo.scrambles` (SobolScrambled); absent with
+    /// any other sequence.
+    scrambles:uint = null;
 }
 
 /// One past event evaluated on the supplied historical levels.
@@ -160,9 +166,13 @@ table StructuredNoteModelUnderlying {
     /// True when the paths were evolved under Dupire local volatility
     /// derived from a surface.
     local_vol:bool;
-    /// Quanto drift adjustment -rho * sigma_S * sigma_FX applied
-    /// (annualised, in rate units, at the first observation); absent for a
-    /// same-currency underlying.
+    /// Quanto drift adjustment -rho * sigma_S * sigma_FX (annualised, in
+    /// rate units, at the first observation, sigma_S the Black vol at
+    /// `initial_level`); absent for a same-currency underlying. For a
+    /// constant or term vol it is the adjustment applied; for a local-vol
+    /// underlying the simulation applies -rho * sigma_loc(S_t, t) *
+    /// sigma_FX(t) along each path and this is that drift read at the
+    /// initial level, an indication.
     quanto_drift:double = null;
     /// With `monte_carlo.local_vol_floor` and a local-vol underlying: the
     /// floor, the local vol reads of the priced simulation (Greeks and
@@ -279,7 +289,8 @@ table StructuredNoteGreeks {
     correlation_bumped:[double];
     /// NPV change per +1bp of funding spread: the spread shifted by
     /// +`funding_bump_bp` on the discounting only (the processes drift on
-    /// the plain curve), (V(s + bump) - V0) / funding_bump_bp.
+    /// the plain curve), (V(s + bump) - V0) / funding_bump_bp. With a
+    /// `funding_curve`, a zero spread of +`funding_bump_bp` on that curve.
     funding_dv01:double = null;
     funding_dv01_standard_error:double = null;
     /// NPV change per +1bp parallel move of `discounting_curve`: a
@@ -289,7 +300,8 @@ table StructuredNoteGreeks {
     /// - rho sigma_S sigma_FX and does not move, its quanto curve is
     /// rebuilt on the shifted note curve) and to the discounting of every
     /// cash flow, the funding spread staying on top; (V(r + bump) - V0) /
-    /// rate_bump_bp.
+    /// rate_bump_bp. With a `funding_curve` the discounting stays on that
+    /// curve and only the drift moves.
     rho:double = null;
     rho_standard_error:double = null;
     /// Bump sizes used, as requested or defaulted.
@@ -312,11 +324,14 @@ table StructuredNoteMarketUnderlying {
     /// Spot used.
     spot:double;
     /// Forward level at each observation date: spot x D_div(t) / D_note(t)
-    /// with D_div the process's dividend curve (the QuantoTermStructure for
-    /// a quanto underlying, so the quanto drift is included) and D_note the
-    /// note's discounting curve without the funding spread, both at the
-    /// Actual/365 (Fixed) time t of the simulation grid. This is the level
-    /// the deterministic forward walk of `checks` uses.
+    /// with D_div the dividend curve (for a quanto underlying the
+    /// QuantoTermStructure with sigma_S at `initial_level`, so the quanto
+    /// drift is included: the drift the simulation applies for a constant
+    /// or term vol, an indication for a local-vol underlying, whose quanto
+    /// drift follows the path) and D_note the note's discounting curve
+    /// without the funding spread, both at the Actual/365 (Fixed) time t of
+    /// the simulation grid. This is the level the deterministic forward
+    /// walk of `checks` uses.
     forwards:[double];
     /// Continuously-compounded dividend yield of the underlying's own
     /// dividend curve (quanto adjustment excluded) implied between
@@ -343,7 +358,9 @@ table StructuredNoteMarketUnderlying {
     /// `fx_underlying_correlation` as given (correlation with the FX rate
     /// quoted as note-currency units per one unit of the underlying's
     /// currency), so a positive rho gives a negative adjustment. Absent for
-    /// a same-currency underlying.
+    /// a same-currency underlying. For a local-vol underlying the
+    /// simulation applies -rho x sigma_loc(S_t, t) x sigma_FX(t) along each
+    /// path; this figure at the initial level is an indication.
     quanto_drift_bp:double = null;
 }
 
@@ -358,7 +375,9 @@ table StructuredNoteMarketDiagnostics {
     payment_dates:[string] (required);
     /// Discount factor on `discounting_curve` at each payment date.
     discount_factors:[double] (required);
-    /// Discount factor with the funding spread at each payment date.
+    /// Discount factor the cash flows are discounted with at each payment
+    /// date: `discounting_curve` with the funding spread, or
+    /// `funding_curve` when given.
     discount_factors_with_funding:[double] (required);
     /// Labels of the correlation matrix as used (underlying order).
     correlation_labels:[string] (required);

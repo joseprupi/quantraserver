@@ -62,10 +62,14 @@ struct QuantoSpecT : public ::flatbuffers::NativeTable {
 /// note currency: the note pays in its own currency the performance of an
 /// index quoted in another one. The index keeps its own units and is
 /// simulated in the note currency's measure with the drift
-/// r_local - q - rho * sigma_S * sigma_FX (QuantLib QuantoTermStructure):
-/// r_local the rate of the underlying's currency (`discounting_curve`), q
-/// its dividend yield, sigma_S its volatility, sigma_FX the FX volatility
-/// and rho `fx_underlying_correlation`. Present iff the underlying's
+/// r_local - q - rho * sigma_S * sigma_FX: r_local the rate of the
+/// underlying's currency (`discounting_curve`), q its dividend yield,
+/// sigma_FX the FX volatility, rho `fx_underlying_correlation` and sigma_S
+/// its volatility: for a constant or term vol the Black vol (QuantLib
+/// QuantoTermStructure, a deterministic drift); for a strike-dependent vol
+/// the Dupire local vol at the simulated level and time, along each path
+/// (the local vol itself is derived from the surface on the underlying's
+/// own curves, r_local and q). Present iff the underlying's
 /// currency differs from `StructuredNote.currency` (400 either way
 /// otherwise: a quanto block on a same-currency underlying, or none on a
 /// foreign one).
@@ -820,6 +824,7 @@ struct MonteCarloSpecT : public ::flatbuffers::NativeTable {
   bool brownian_bridge = true;
   ::flatbuffers::Optional<uint32_t> steps_per_year = ::flatbuffers::nullopt;
   ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt;
+  ::flatbuffers::Optional<uint32_t> scrambles = ::flatbuffers::nullopt;
 };
 
 /// Monte Carlo settings. Every price carries its standard error, path
@@ -835,14 +840,22 @@ struct MonteCarloSpec FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_ANTITHETIC = 10,
     VT_BROWNIAN_BRIDGE = 12,
     VT_STEPS_PER_YEAR = 14,
-    VT_LOCAL_VOL_FLOOR = 16
+    VT_LOCAL_VOL_FLOOR = 16,
+    VT_SCRAMBLES = 18
   };
   /// Number of simulated paths (antithetic pairs count as two paths).
   /// Presence-required and > 0; a power of two is recommended with Sobol.
+  /// With SobolScrambled a multiple of `scrambles` (of 2 x `scrambles`
+  /// with antithetic).
   ::flatbuffers::Optional<uint32_t> paths() const {
     return GetOptional<uint32_t, uint32_t>(VT_PATHS);
   }
-  /// Seed of the random sequence (Sobol scrambling / Mersenne Twister).
+  /// Seed of the random sequence: the Mersenne Twister's seed; for Sobol
+  /// and SobolScrambled the seed of the direction integers QuantLib draws
+  /// beyond its table of 1,900 dimensions (the stream does not depend on
+  /// it below that) and, for SobolScrambled, the root of the scramble
+  /// seeds (replicate r is scrambled with splitmix64(splitmix64(seed) +
+  /// r) mod 2^32). Must be > 0 with Sobol and SobolScrambled.
   uint64_t seed() const {
     return GetField<uint64_t>(VT_SEED, 42ULL);
   }
@@ -886,6 +899,15 @@ struct MonteCarloSpec FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   ::flatbuffers::Optional<double> local_vol_floor() const {
     return GetOptional<double, double>(VT_LOCAL_VOL_FLOOR);
   }
+  /// Number of independent scrambles (replicates) of a SobolScrambled
+  /// run. Required (400) with `sequence` SobolScrambled, at least 2 (8 to
+  /// 32 is usual), and `paths` must split evenly into them (into pairs
+  /// with antithetic); must be absent with any other sequence. The
+  /// reported standard error is the standard deviation of the replicate
+  /// means over sqrt(scrambles).
+  ::flatbuffers::Optional<uint32_t> scrambles() const {
+    return GetOptional<uint32_t, uint32_t>(VT_SCRAMBLES);
+  }
   bool Verify(::flatbuffers::Verifier &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint32_t>(verifier, VT_PATHS, 4) &&
@@ -895,6 +917,7 @@ struct MonteCarloSpec FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<uint8_t>(verifier, VT_BROWNIAN_BRIDGE, 1) &&
            VerifyField<uint32_t>(verifier, VT_STEPS_PER_YEAR, 4) &&
            VerifyField<double>(verifier, VT_LOCAL_VOL_FLOOR, 8) &&
+           VerifyField<uint32_t>(verifier, VT_SCRAMBLES, 4) &&
            verifier.EndTable();
   }
   MonteCarloSpecT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -927,6 +950,9 @@ struct MonteCarloSpecBuilder {
   void add_local_vol_floor(double local_vol_floor) {
     fbb_.AddElement<double>(MonteCarloSpec::VT_LOCAL_VOL_FLOOR, local_vol_floor);
   }
+  void add_scrambles(uint32_t scrambles) {
+    fbb_.AddElement<uint32_t>(MonteCarloSpec::VT_SCRAMBLES, scrambles);
+  }
   explicit MonteCarloSpecBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -946,10 +972,12 @@ inline ::flatbuffers::Offset<MonteCarloSpec> CreateMonteCarloSpec(
     bool antithetic = true,
     bool brownian_bridge = true,
     ::flatbuffers::Optional<uint32_t> steps_per_year = ::flatbuffers::nullopt,
-    ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt) {
+    ::flatbuffers::Optional<double> local_vol_floor = ::flatbuffers::nullopt,
+    ::flatbuffers::Optional<uint32_t> scrambles = ::flatbuffers::nullopt) {
   MonteCarloSpecBuilder builder_(_fbb);
   if(local_vol_floor) { builder_.add_local_vol_floor(*local_vol_floor); }
   builder_.add_seed(seed);
+  if(scrambles) { builder_.add_scrambles(*scrambles); }
   if(steps_per_year) { builder_.add_steps_per_year(*steps_per_year); }
   if(paths) { builder_.add_paths(*paths); }
   builder_.add_brownian_bridge(brownian_bridge);
@@ -977,6 +1005,7 @@ struct StructuredNoteT : public ::flatbuffers::NativeTable {
   ::flatbuffers::Optional<double> correlation_markup = ::flatbuffers::nullopt;
   std::unique_ptr<quantra::UpsideParticipationT> upside{};
   std::unique_ptr<quantra::MonteCarloSpecT> monte_carlo{};
+  std::string funding_curve{};
   StructuredNoteT() = default;
   StructuredNoteT(const StructuredNoteT &o);
   StructuredNoteT(StructuredNoteT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -990,7 +1019,8 @@ struct StructuredNoteT : public ::flatbuffers::NativeTable {
 /// geared puts are all configurations of these fields; there is one payoff
 /// walk, not one product per shape. Priced by Monte Carlo under correlated
 /// Black-Scholes (or local-vol) dynamics with quanto drift adjustments,
-/// discounted on `discounting_curve` plus `funding_spread_bp`.
+/// discounted on `discounting_curve` plus `funding_spread_bp`, or on
+/// `funding_curve` when given.
 struct StructuredNote FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef StructuredNoteT NativeTableType;
   typedef StructuredNoteBuilder Builder;
@@ -1009,7 +1039,8 @@ struct StructuredNote FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_CORRELATION_ID = 26,
     VT_CORRELATION_MARKUP = 28,
     VT_UPSIDE = 30,
-    VT_MONTE_CARLO = 32
+    VT_MONTE_CARLO = 32,
+    VT_FUNDING_CURVE = 34
   };
   /// Trade identifier echoed in the response. Required.
   const ::flatbuffers::String *trade_id() const {
@@ -1055,14 +1086,17 @@ struct StructuredNote FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *maturity_payment_date() const {
     return GetPointer<const ::flatbuffers::String *>(VT_MATURITY_PAYMENT_DATE);
   }
-  /// Id of the note-currency discount curve in pricing.rates.curves
-  /// (OIS or funding curve). Required.
+  /// Id of the note-currency risk-free (OIS) curve in pricing.rates.curves:
+  /// the drift of every note-currency underlying, and the curve the cash
+  /// flows are discounted on (plus `funding_spread_bp`) when
+  /// `funding_curve` is absent. Required.
   const ::flatbuffers::String *discounting_curve() const {
     return GetPointer<const ::flatbuffers::String *>(VT_DISCOUNTING_CURVE);
   }
   /// Issuer funding spread in basis points added to `discounting_curve`
   /// as a flat zero spread (QuantLib ZeroSpreadedTermStructure) for
-  /// discounting every cash flow. 0 = discount on the curve as is.
+  /// discounting every cash flow. 0 = discount on the curve as is. Must
+  /// be 0 (or absent) when `funding_curve` is given (400 naming both).
   double funding_spread_bp() const {
     return GetField<double>(VT_FUNDING_SPREAD_BP, 0.0);
   }
@@ -1094,6 +1128,16 @@ struct StructuredNote FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const quantra::MonteCarloSpec *monte_carlo() const {
     return GetPointer<const quantra::MonteCarloSpec *>(VT_MONTE_CARLO);
   }
+  /// Optional id of the issuer's funding curve in pricing.rates.curves
+  /// (note currency): every cash flow is discounted on it, read by date
+  /// as the other curves, while the underlyings keep drifting on
+  /// `discounting_curve`. A term structure of funding in place of the
+  /// flat `funding_spread_bp`, which must then be 0 or absent (400 naming
+  /// both). Absent = discounting on `discounting_curve` plus
+  /// `funding_spread_bp`.
+  const ::flatbuffers::String *funding_curve() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_FUNDING_CURVE);
+  }
   bool Verify(::flatbuffers::Verifier &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffsetRequired(verifier, VT_TRADE_ID) &&
@@ -1124,6 +1168,8 @@ struct StructuredNote FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyTable(upside()) &&
            VerifyOffsetRequired(verifier, VT_MONTE_CARLO) &&
            verifier.VerifyTable(monte_carlo()) &&
+           VerifyOffset(verifier, VT_FUNDING_CURVE) &&
+           verifier.VerifyString(funding_curve()) &&
            verifier.EndTable();
   }
   StructuredNoteT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -1180,6 +1226,9 @@ struct StructuredNoteBuilder {
   void add_monte_carlo(::flatbuffers::Offset<quantra::MonteCarloSpec> monte_carlo) {
     fbb_.AddOffset(StructuredNote::VT_MONTE_CARLO, monte_carlo);
   }
+  void add_funding_curve(::flatbuffers::Offset<::flatbuffers::String> funding_curve) {
+    fbb_.AddOffset(StructuredNote::VT_FUNDING_CURVE, funding_curve);
+  }
   explicit StructuredNoteBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1216,11 +1265,13 @@ inline ::flatbuffers::Offset<StructuredNote> CreateStructuredNote(
     ::flatbuffers::Offset<::flatbuffers::String> correlation_id = 0,
     ::flatbuffers::Optional<double> correlation_markup = ::flatbuffers::nullopt,
     ::flatbuffers::Offset<quantra::UpsideParticipation> upside = 0,
-    ::flatbuffers::Offset<quantra::MonteCarloSpec> monte_carlo = 0) {
+    ::flatbuffers::Offset<quantra::MonteCarloSpec> monte_carlo = 0,
+    ::flatbuffers::Offset<::flatbuffers::String> funding_curve = 0) {
   StructuredNoteBuilder builder_(_fbb);
   if(correlation_markup) { builder_.add_correlation_markup(*correlation_markup); }
   builder_.add_funding_spread_bp(funding_spread_bp);
   if(notional) { builder_.add_notional(*notional); }
+  builder_.add_funding_curve(funding_curve);
   builder_.add_monte_carlo(monte_carlo);
   builder_.add_upside(upside);
   builder_.add_correlation_id(correlation_id);
@@ -1252,7 +1303,8 @@ inline ::flatbuffers::Offset<StructuredNote> CreateStructuredNoteDirect(
     const char *correlation_id = nullptr,
     ::flatbuffers::Optional<double> correlation_markup = ::flatbuffers::nullopt,
     ::flatbuffers::Offset<quantra::UpsideParticipation> upside = 0,
-    ::flatbuffers::Offset<quantra::MonteCarloSpec> monte_carlo = 0) {
+    ::flatbuffers::Offset<quantra::MonteCarloSpec> monte_carlo = 0,
+    const char *funding_curve = nullptr) {
   auto trade_id__ = trade_id ? _fbb.CreateString(trade_id) : 0;
   auto currency__ = currency ? _fbb.CreateString(currency) : 0;
   auto underlyings__ = underlyings ? _fbb.CreateVector<::flatbuffers::Offset<quantra::BasketUnderlying>>(*underlyings) : 0;
@@ -1260,6 +1312,7 @@ inline ::flatbuffers::Offset<StructuredNote> CreateStructuredNoteDirect(
   auto maturity_payment_date__ = maturity_payment_date ? _fbb.CreateString(maturity_payment_date) : 0;
   auto discounting_curve__ = discounting_curve ? _fbb.CreateString(discounting_curve) : 0;
   auto correlation_id__ = correlation_id ? _fbb.CreateString(correlation_id) : 0;
+  auto funding_curve__ = funding_curve ? _fbb.CreateString(funding_curve) : 0;
   return quantra::CreateStructuredNote(
       _fbb,
       trade_id__,
@@ -1276,7 +1329,8 @@ inline ::flatbuffers::Offset<StructuredNote> CreateStructuredNoteDirect(
       correlation_id__,
       correlation_markup,
       upside,
-      monte_carlo);
+      monte_carlo,
+      funding_curve__);
 }
 
 ::flatbuffers::Offset<StructuredNote> CreateStructuredNote(::flatbuffers::FlatBufferBuilder &_fbb, const StructuredNoteT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -1528,6 +1582,7 @@ inline void MonteCarloSpec::UnPackTo(MonteCarloSpecT *_o, const ::flatbuffers::r
   { auto _e = brownian_bridge(); _o->brownian_bridge = _e; }
   { auto _e = steps_per_year(); _o->steps_per_year = _e; }
   { auto _e = local_vol_floor(); _o->local_vol_floor = _e; }
+  { auto _e = scrambles(); _o->scrambles = _e; }
 }
 
 inline ::flatbuffers::Offset<MonteCarloSpec> MonteCarloSpec::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const MonteCarloSpecT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -1545,6 +1600,7 @@ inline ::flatbuffers::Offset<MonteCarloSpec> CreateMonteCarloSpec(::flatbuffers:
   auto _brownian_bridge = _o->brownian_bridge;
   auto _steps_per_year = _o->steps_per_year;
   auto _local_vol_floor = _o->local_vol_floor;
+  auto _scrambles = _o->scrambles;
   return quantra::CreateMonteCarloSpec(
       _fbb,
       _paths,
@@ -1553,7 +1609,8 @@ inline ::flatbuffers::Offset<MonteCarloSpec> CreateMonteCarloSpec(::flatbuffers:
       _antithetic,
       _brownian_bridge,
       _steps_per_year,
-      _local_vol_floor);
+      _local_vol_floor,
+      _scrambles);
 }
 
 inline StructuredNoteT::StructuredNoteT(const StructuredNoteT &o)
@@ -1569,7 +1626,8 @@ inline StructuredNoteT::StructuredNoteT(const StructuredNoteT &o)
         correlation_id(o.correlation_id),
         correlation_markup(o.correlation_markup),
         upside((o.upside) ? new quantra::UpsideParticipationT(*o.upside) : nullptr),
-        monte_carlo((o.monte_carlo) ? new quantra::MonteCarloSpecT(*o.monte_carlo) : nullptr) {
+        monte_carlo((o.monte_carlo) ? new quantra::MonteCarloSpecT(*o.monte_carlo) : nullptr),
+        funding_curve(o.funding_curve) {
   underlyings.reserve(o.underlyings.size());
   for (const auto &underlyings_ : o.underlyings) { underlyings.emplace_back((underlyings_) ? new quantra::BasketUnderlyingT(*underlyings_) : nullptr); }
   events.reserve(o.events.size());
@@ -1592,6 +1650,7 @@ inline StructuredNoteT &StructuredNoteT::operator=(StructuredNoteT o) FLATBUFFER
   std::swap(correlation_markup, o.correlation_markup);
   std::swap(upside, o.upside);
   std::swap(monte_carlo, o.monte_carlo);
+  std::swap(funding_curve, o.funding_curve);
   return *this;
 }
 
@@ -1619,6 +1678,7 @@ inline void StructuredNote::UnPackTo(StructuredNoteT *_o, const ::flatbuffers::r
   { auto _e = correlation_markup(); _o->correlation_markup = _e; }
   { auto _e = upside(); if (_e) { if(_o->upside) { _e->UnPackTo(_o->upside.get(), _resolver); } else { _o->upside = std::unique_ptr<quantra::UpsideParticipationT>(_e->UnPack(_resolver)); } } else if (_o->upside) { _o->upside.reset(); } }
   { auto _e = monte_carlo(); if (_e) { if(_o->monte_carlo) { _e->UnPackTo(_o->monte_carlo.get(), _resolver); } else { _o->monte_carlo = std::unique_ptr<quantra::MonteCarloSpecT>(_e->UnPack(_resolver)); } } else if (_o->monte_carlo) { _o->monte_carlo.reset(); } }
+  { auto _e = funding_curve(); if (_e) _o->funding_curve = _e->str(); }
 }
 
 inline ::flatbuffers::Offset<StructuredNote> StructuredNote::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const StructuredNoteT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -1644,6 +1704,7 @@ inline ::flatbuffers::Offset<StructuredNote> CreateStructuredNote(::flatbuffers:
   auto _correlation_markup = _o->correlation_markup;
   auto _upside = _o->upside ? CreateUpsideParticipation(_fbb, _o->upside.get(), _rehasher) : 0;
   auto _monte_carlo = _o->monte_carlo ? CreateMonteCarloSpec(_fbb, _o->monte_carlo.get(), _rehasher) : 0;
+  auto _funding_curve = _o->funding_curve.empty() ? 0 : _fbb.CreateString(_o->funding_curve);
   return quantra::CreateStructuredNote(
       _fbb,
       _trade_id,
@@ -1660,7 +1721,8 @@ inline ::flatbuffers::Offset<StructuredNote> CreateStructuredNote(::flatbuffers:
       _correlation_id,
       _correlation_markup,
       _upside,
-      _monte_carlo);
+      _monte_carlo,
+      _funding_curve);
 }
 
 inline const quantra::StructuredNote *GetStructuredNote(const void *buf) {

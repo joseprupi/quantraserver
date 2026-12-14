@@ -424,6 +424,147 @@ TEST(McCoreTest, QuantoAssetDriftsAtLocalRateMinusQuantoAdjustment) {
     }
 }
 
+// e2. Quanto asset on a strike x expiry surface: the local vol is derived on
+// the asset's own curves (r_local, q), and the drift carries
+// -rho sigma_loc(t, S_t) sigma_FX(t) read at the simulated level. On a flat
+// surface sigma_loc = sigma_S, so E[S_T] is the deterministic quanto forward.
+TEST(McCoreTest, QuantoLocalVolAssetOwnMeasureAndPathwiseDrift) {
+    McMarket m;
+    const Real S = 100.0, q = 0.01, rLocal = 0.03, rNote = 0.05, sigmaS = 0.25, sigmaFx = 0.12;
+    const Real fxSpot = 0.9, T = 1.0;
+    const Date expiry = m.plusDays(365);
+    const auto dividend = m.flat(q);
+    const auto localRiskFree = m.flat(rLocal);
+    const auto noteRiskFree = m.flat(rNote);
+    const auto fxVol = m.constVol(sigmaFx);
+    // A flat strike x expiry surface (BlackVarianceSurface: local vol path).
+    const std::vector<Date> dates = {m.plusDays(182), m.plusDays(365), m.plusDays(730)};
+    const std::vector<Real> strikes = {50.0, 80.0, 100.0, 120.0, 200.0};
+    QuantLib::Matrix vols(strikes.size(), dates.size(), sigmaS);
+    const Handle<QuantLib::BlackVolTermStructure> surface(
+        std::make_shared<QuantLib::BlackVarianceSurface>(
+            m.valuation, m.cal, dates, strikes, vols, m.dc));
+    const auto spot = m.spot(S);
+    const auto grid = mc::BuildSimulationGrid(m.valuation, {expiry}, Size(52));
+    const Size idx = grid.indexOf(expiry);
+    const mc::PathFunctor level = [&](const QuantLib::MultiPath& path, std::vector<Real>& acc) {
+        acc[0] = path[0][idx];
+    };
+    (void)noteRiskFree;
+
+    for (const Real rho : {-0.5, 0.0, 0.7}) {
+        mc::LocalVolCache cache;
+        auto asset = mc::MakeBasketAsset("SX5E", spot, dividend, localRiskFree, surface);
+        ASSERT_FALSE(asset.exactStepCapable);
+        asset.quantoDrift = mc::QuantoDriftSpec{fxVol, fxSpot, rho};
+        cache.attach(asset);
+        // The local vol is QuantLib's LocalVolSurface on the asset's own
+        // curves, bit for bit inside the strike grid.
+        const QuantLib::LocalVolSurface own(surface, localRiskFree, dividend, spot);
+        for (const Real t : {0.1, 0.5, 0.9}) {
+            for (const Real s : {85.0, 100.0, 115.0}) {
+                EXPECT_EQ(asset.localVol->localVol(t, s, true), own.localVol(t, s, true));
+            }
+        }
+        const auto processes = mc::BasketModel::build({asset}, identity(1));
+        const auto process =
+            std::dynamic_pointer_cast<mc::QuantoLocalVolProcess>(processes->process(0));
+        ASSERT_TRUE(process);
+        // The drift formula at a point, against GeneralizedBlackScholesProcess's
+        // own drift on the same handles plus the quanto term.
+        const QuantLib::GeneralizedBlackScholesProcess plain(
+            spot, dividend, localRiskFree, surface, asset.localVol);
+        const Real t0 = 0.3, x0 = 104.0;
+        const Real sigma = plain.diffusion(t0, x0);
+        EXPECT_NEAR(process->drift(t0, x0), plain.drift(t0, x0) - rho * sigma * sigmaFx, 1e-12);
+        EXPECT_NEAR(process->fxVol(t0), sigmaFx, 1e-9);
+        if (rho == 0.0) EXPECT_EQ(process->drift(t0, x0), plain.drift(t0, x0));
+        const Real expected = S * std::exp((rLocal - q - rho * sigmaS * sigmaFx) * T);
+        const auto res =
+            mc::RunPaths(processes, grid.grid, config(kPaths, kPseudo, false, false), 1, level);
+        expectWithinSE(
+            "e2. quanto local vol E[S_T] rho=" + std::to_string(rho), res.mean[0],
+            res.standardError[0], expected, 3.5);
+    }
+    // A quanto drift on an exact-step asset is a wiring error.
+    auto exact = mc::MakeBasketAsset("X", spot, dividend, localRiskFree, m.constVol(sigmaS));
+    exact.quantoDrift = mc::QuantoDriftSpec{fxVol, fxSpot, 0.3};
+    EXPECT_THROW(mc::BasketModel::build({exact}, identity(1)), QuantraError);
+}
+
+// f2. Scrambled Sobol (Burley 2020) with replicates: the statistics are over
+// the replicate means (the standard error is that of K independent
+// estimates, far below the plain Sobol sample statistic on a smooth payoff
+// and close to the actual error); the seed changes the scrambles; a run
+// beyond QuantLib's Sobol dimensions or with fewer than two scrambles is 400.
+TEST(McCoreTest, ScrambledSobolReplicates) {
+    QuantLib::SavedSettings backup;
+    McMarket m;
+    const Real S = 100.0, K = 100.0, r = 0.05, q = 0.02, sigma = 0.20;
+    const Date expiry = m.plusDays(365);
+    const auto spot = m.spot(S);
+    const auto dividend = m.flat(q);
+    const auto riskFree = m.flat(r);
+    const auto vol = m.constVol(sigma);
+    const auto processes = mc::BasketModel::build(
+        {mc::MakeBasketAsset("SPX", spot, dividend, riskFree, vol)}, identity(1));
+    const auto grid = mc::BuildSimulationGrid(m.valuation, {expiry}, std::nullopt);
+    const Real df = riskFree->discount(1.0);
+    const Real callRef = analyticEuropean(
+        m, std::make_shared<QuantLib::PlainVanillaPayoff>(QuantLib::Option::Call, K), expiry, spot,
+        dividend, riskFree, vol);
+    const mc::PathFunctor payoff = [&](const QuantLib::MultiPath& path, std::vector<Real>& acc) {
+        acc[0] = df * std::max(path[0].back() - K, 0.0);
+    };
+    const auto kScrambled = mc::PathEngineConfig::Sequence::SobolScrambled;
+    for (const bool bridge : {true, false}) {
+        auto cfg = config(1 << 13, kScrambled, true, bridge, 42);
+        cfg.scrambles = 16;
+        cfg.samplePaths = 3;
+        const auto res = mc::RunPaths(processes, grid.grid, cfg, 1, payoff);
+        EXPECT_EQ(res.replicates, 16u);
+        EXPECT_EQ(res.samples, Size(1 << 12));
+        EXPECT_EQ(res.samplePaths.size(), 3u);
+        ASSERT_EQ(res.runningMeans.size(), 3u);
+        EXPECT_EQ(res.runningMeans[0].samples, Size(1 << 10)); // 4 of 16 replicates
+        expectWithinSE("f2. scrambled call", res.mean[0], res.standardError[0], callRef, 4.0);
+        const auto plain =
+            mc::RunPaths(processes, grid.grid, config(1 << 13, kSobol, true, bridge), 1, payoff);
+        std::cout << "[ mc ] f2. bridge=" << bridge << " SE scrambled=" << res.standardError[0]
+                  << " (error " << res.mean[0] - callRef
+                  << ") plain Sobol sample SE=" << plain.standardError[0] << std::endl;
+        EXPECT_LT(res.standardError[0], plain.standardError[0]);
+        auto other = cfg;
+        other.seed = 43;
+        EXPECT_NE(mc::RunPaths(processes, grid.grid, other, 1, payoff).mean[0], res.mean[0]);
+        // Determinism.
+        EXPECT_EQ(mc::RunPaths(processes, grid.grid, cfg, 1, payoff).mean[0], res.mean[0]);
+    }
+    EXPECT_NE(mc::ScrambleSeed(42, 0), mc::ScrambleSeed(42, 1));
+    EXPECT_NE(mc::ScrambleSeed(42, 1), mc::ScrambleSeed(43, 0));
+    EXPECT_LE(mc::ScrambleSeed(42, 7), 0xFFFFFFFFUL);
+
+    auto one = config(64, kScrambled, true, true);
+    one.scrambles = 1;
+    EXPECT_THROW(mc::RunPaths(processes, grid.grid, one, 1, payoff), QuantraInvalidArgument);
+    auto uneven = config(64, kScrambled, true, true);
+    uneven.scrambles = 5;
+    EXPECT_THROW(mc::RunPaths(processes, grid.grid, uneven, 1, payoff), QuantraInvalidArgument);
+    // 21201 one-asset steps: beyond QuantLib's Sobol dimensions (Sobol and
+    // SobolScrambled), fine for the pseudo-random sequence.
+    std::vector<Real> times(21202);
+    for (Size i = 0; i < times.size(); ++i)
+        times[i] = static_cast<Real>(i) / 21201.0;
+    const QuantLib::TimeGrid wide(times.begin(), times.end());
+    EXPECT_THROW(
+        mc::RunPaths(processes, wide, config(2, kSobol, true, true), 1, payoff),
+        QuantraInvalidArgument);
+    auto wideScrambled = config(4, kScrambled, true, true);
+    wideScrambled.scrambles = 2;
+    EXPECT_THROW(mc::RunPaths(processes, wide, wideScrambled, 1, payoff), QuantraInvalidArgument);
+    EXPECT_NO_THROW(mc::RunPaths(processes, wide, config(2, kPseudo, true, false), 1, payoff));
+}
+
 // f. Determinism, variance reduction, convergence diagnostic.
 TEST(McCoreTest, SeedDeterminismVarianceReductionAndRunningMeans) {
     QuantLib::SavedSettings backup;

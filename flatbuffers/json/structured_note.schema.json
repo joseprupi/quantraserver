@@ -215,7 +215,7 @@
     },
     "quantra_enums_RandomSequence" : {
       "type" : "string",
-      "enum": ["Sobol", "PseudoRandom"]
+      "enum": ["Sobol", "PseudoRandom", "SobolScrambled"]
     },
     "quantra_enums_StructuredNoteStatus" : {
       "type" : "string",
@@ -477,7 +477,7 @@
     },
     "quantra_QuantoSpec" : {
       "type" : "object",
-      "description" : "Quanto treatment of one basket underlying whose currency differs from the\nnote currency: the note pays in its own currency the performance of an\nindex quoted in another one. The index keeps its own units and is\nsimulated in the note currency's measure with the drift\nr_local - q - rho * sigma_S * sigma_FX (QuantLib QuantoTermStructure):\nr_local the rate of the underlying's currency (`discounting_curve`), q\nits dividend yield, sigma_S its volatility, sigma_FX the FX volatility\nand rho `fx_underlying_correlation`. Present iff the underlying's\ncurrency differs from `StructuredNote.currency` (400 either way\notherwise: a quanto block on a same-currency underlying, or none on a\nforeign one).",
+      "description" : "Quanto treatment of one basket underlying whose currency differs from the\nnote currency: the note pays in its own currency the performance of an\nindex quoted in another one. The index keeps its own units and is\nsimulated in the note currency's measure with the drift\nr_local - q - rho * sigma_S * sigma_FX: r_local the rate of the\nunderlying's currency (`discounting_curve`), q its dividend yield,\nsigma_FX the FX volatility, rho `fx_underlying_correlation` and sigma_S\nits volatility: for a constant or term vol the Black vol (QuantLib\nQuantoTermStructure, a deterministic drift); for a strike-dependent vol\nthe Dupire local vol at the simulated level and time, along each path\n(the local vol itself is derived from the surface on the underlying's\nown curves, r_local and q). Present iff the underlying's\ncurrency differs from `StructuredNote.currency` (400 either way\notherwise: a quanto block on a same-currency underlying, or none on a\nforeign one).",
       "properties" : {
         "discounting_curve" : {
                 "type" : "string",
@@ -626,11 +626,11 @@
       "properties" : {
         "paths" : {
                 "type" : "integer", "minimum" : 0, "maximum" : 4294967295,
-                "description" : "Number of simulated paths (antithetic pairs count as two paths).\nPresence-required and > 0; a power of two is recommended with Sobol."
+                "description" : "Number of simulated paths (antithetic pairs count as two paths).\nPresence-required and > 0; a power of two is recommended with Sobol.\nWith SobolScrambled a multiple of `scrambles` (of 2 x `scrambles`\nwith antithetic)."
               },
         "seed" : {
                 "type" : "integer", "minimum" : 0, "maximum" : 18446744073709551615,
-                "description" : "Seed of the random sequence (Sobol scrambling / Mersenne Twister)."
+                "description" : "Seed of the random sequence: the Mersenne Twister's seed; for Sobol\nand SobolScrambled the seed of the direction integers QuantLib draws\nbeyond its table of 1,900 dimensions (the stream does not depend on\nit below that) and, for SobolScrambled, the root of the scramble\nseeds (replicate r is scrambled with splitmix64(splitmix64(seed) +\nr) mod 2^32). Must be > 0 with Sobol and SobolScrambled."
               },
         "sequence" : {
                 "$ref" : "#/definitions/quantra_enums_RandomSequence",
@@ -651,13 +651,17 @@
         "local_vol_floor" : {
                 "type" : "number",
                 "description" : "Optional safety net for a strike-dependent surface simulated as\nDupire local vol. Absent: QuantLib's LocalVolSurface as is; a read\nit refuses (total variance decreasing in time, negative local\nvariance) is a 400 naming the surface. Present (> 0, finite; 400\notherwise, and 400 when no underlying is simulated as local vol):\nthe local vol simulated is max(Dupire, local_vol_floor), and a read\nQuantLib would refuse takes the floor instead. Where no floor applies\nthe local vol is QuantLib's to the bit. The response's\n`model.underlyings[]` reports the fraction of local vol reads that\nwere floored and the refusals floored. A floored fraction above about\n1e-3 means the surface is not usable for the note: recalibrate it."
+              },
+        "scrambles" : {
+                "type" : "integer", "minimum" : 0, "maximum" : 4294967295,
+                "description" : "Number of independent scrambles (replicates) of a SobolScrambled\nrun. Required (400) with `sequence` SobolScrambled, at least 2 (8 to\n32 is usual), and `paths` must split evenly into them (into pairs\nwith antithetic); must be absent with any other sequence. The\nreported standard error is the standard deviation of the replicate\nmeans over sqrt(scrambles)."
               }
       },
       "additionalProperties" : false
     },
     "quantra_StructuredNote" : {
       "type" : "object",
-      "description" : "A structured note on a basket of equity indices: a strip of observation\nevents (autocall and/or coupon tests on the basket performance), a coupon\ncarry rule, and capital protection at maturity. Classic and snowball\nautocalls, low-hurdle finals, Phoenix coupons, step-down triggers and\ngeared puts are all configurations of these fields; there is one payoff\nwalk, not one product per shape. Priced by Monte Carlo under correlated\nBlack-Scholes (or local-vol) dynamics with quanto drift adjustments,\ndiscounted on `discounting_curve` plus `funding_spread_bp`.",
+      "description" : "A structured note on a basket of equity indices: a strip of observation\nevents (autocall and/or coupon tests on the basket performance), a coupon\ncarry rule, and capital protection at maturity. Classic and snowball\nautocalls, low-hurdle finals, Phoenix coupons, step-down triggers and\ngeared puts are all configurations of these fields; there is one payoff\nwalk, not one product per shape. Priced by Monte Carlo under correlated\nBlack-Scholes (or local-vol) dynamics with quanto drift adjustments,\ndiscounted on `discounting_curve` plus `funding_spread_bp`, or on\n`funding_curve` when given.",
       "properties" : {
         "trade_id" : {
                 "type" : "string",
@@ -697,11 +701,11 @@
               },
         "discounting_curve" : {
                 "type" : "string",
-                "description" : "Id of the note-currency discount curve in pricing.rates.curves\n(OIS or funding curve). Required."
+                "description" : "Id of the note-currency risk-free (OIS) curve in pricing.rates.curves:\nthe drift of every note-currency underlying, and the curve the cash\nflows are discounted on (plus `funding_spread_bp`) when\n`funding_curve` is absent. Required."
               },
         "funding_spread_bp" : {
                 "type" : "number",
-                "description" : "Issuer funding spread in basis points added to `discounting_curve`\nas a flat zero spread (QuantLib ZeroSpreadedTermStructure) for\ndiscounting every cash flow. 0 = discount on the curve as is."
+                "description" : "Issuer funding spread in basis points added to `discounting_curve`\nas a flat zero spread (QuantLib ZeroSpreadedTermStructure) for\ndiscounting every cash flow. 0 = discount on the curve as is. Must\nbe 0 (or absent) when `funding_curve` is given (400 naming both)."
               },
         "correlation_id" : {
                 "type" : "string",
@@ -718,6 +722,10 @@
         "monte_carlo" : {
                 "$ref" : "#/definitions/quantra_MonteCarloSpec",
                 "description" : "Simulation settings. Required."
+              },
+        "funding_curve" : {
+                "type" : "string",
+                "description" : "Optional id of the issuer's funding curve in pricing.rates.curves\n(note currency): every cash flow is discounted on it, read by date\nas the other curves, while the underlyings keep drifting on\n`discounting_curve`. A term structure of funding in place of the\nflat `funding_spread_bp`, which must then be 0 or absent (400 naming\nboth). Absent = discounting on `discounting_curve` plus\n`funding_spread_bp`."
               }
       },
       "required" : ["trade_id", "currency", "underlyings", "events", "coupon_rule", "capital", "maturity_payment_date", "discounting_curve", "monte_carlo"],

@@ -928,7 +928,18 @@ VolSurfaceValidationResult VolSurfaceValidationEvaluator::evaluate(
         cfg.seed = mcd.seed;
         cfg.sequence = mcd.sequence == RandomSequenceKind::Sobol
                            ? mc::PathEngineConfig::Sequence::Sobol
+                       : mcd.sequence == RandomSequenceKind::SobolScrambled
+                           ? mc::PathEngineConfig::Sequence::SobolScrambled
                            : mc::PathEngineConfig::Sequence::PseudoRandom;
+        cfg.scrambles = mcd.scrambles.value_or(0);
+        if (mcd.sequence != RandomSequenceKind::PseudoRandom &&
+            grid.size() - 1 > mc::kMaxSobolDimension) {
+            QUANTRA_INVALID_ARGUMENT(
+                "simulation: the Sobol sequence would need " + std::to_string(grid.size() - 1) +
+                " dimensions (time steps); QuantLib's Sobol generators support at most " +
+                std::to_string(mc::kMaxSobolDimension) +
+                ": lower steps_per_year or use the PseudoRandom sequence");
+        }
         cfg.antithetic = mcd.antithetic;
         cfg.brownianBridge = mcd.brownianBridge;
         cfg.interruptCheck = [&budget = ctx.budget]() { budget.check(); };

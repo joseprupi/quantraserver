@@ -2130,35 +2130,45 @@ inline const char *EnumNameCapitalBarrierMonitoring(CapitalBarrierMonitoring e) 
 }
 
 /// Random-number source of a Monte Carlo simulation. Sobol: low-discrepancy
-/// Sobol sequence (QuantLib SobolRsg, Jaeckel direction integers; with
-/// `brownian_bridge` the SobolBrownianBridgeRsg ordering). PseudoRandom:
-/// Mersenne Twister with inverse-cumulative Gaussian draws.
+/// Sobol sequence (QuantLib SobolRsg, JoeKuoD7 direction integers; with
+/// `brownian_bridge` the SobolBrownianBridgeRsg ordering); its standard
+/// error is the sample statistic of dependent points, an indication only.
+/// PseudoRandom: Mersenne Twister with inverse-cumulative Gaussian draws.
+/// SobolScrambled: `MonteCarloSpec.scrambles` independent Owen scrambles of
+/// the same Sobol sequence (QuantLib Burley2020SobolRsg; with
+/// `brownian_bridge` Burley2020SobolBrownianBridgeRsg), each pricing an
+/// equal share of the paths; the price is the mean of the replicate means
+/// and its standard error is that of the replicate means (randomised
+/// quasi-Monte Carlo: a real error estimate).
 enum RandomSequence : int8_t {
   RandomSequence_Sobol = 0,
   RandomSequence_PseudoRandom = 1,
+  RandomSequence_SobolScrambled = 2,
   RandomSequence_MIN = RandomSequence_Sobol,
-  RandomSequence_MAX = RandomSequence_PseudoRandom
+  RandomSequence_MAX = RandomSequence_SobolScrambled
 };
 
-inline const RandomSequence (&EnumValuesRandomSequence())[2] {
+inline const RandomSequence (&EnumValuesRandomSequence())[3] {
   static const RandomSequence values[] = {
     RandomSequence_Sobol,
-    RandomSequence_PseudoRandom
+    RandomSequence_PseudoRandom,
+    RandomSequence_SobolScrambled
   };
   return values;
 }
 
 inline const char * const *EnumNamesRandomSequence() {
-  static const char * const names[3] = {
+  static const char * const names[4] = {
     "Sobol",
     "PseudoRandom",
+    "SobolScrambled",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameRandomSequence(RandomSequence e) {
-  if (::flatbuffers::IsOutRange(e, RandomSequence_Sobol, RandomSequence_PseudoRandom)) return "";
+  if (::flatbuffers::IsOutRange(e, RandomSequence_Sobol, RandomSequence_SobolScrambled)) return "";
   const size_t index = static_cast<size_t>(e);
   return EnumNamesRandomSequence()[index];
 }

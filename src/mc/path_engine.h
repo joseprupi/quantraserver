@@ -50,7 +50,7 @@
  *     InverseCumulativeRsg<SobolRsg, InverseCumulativeNormal>(
  *         SobolRsg(dimension, seed, SobolRsg::JoeKuoD7))
  *     i.e. QuantLib's LowDiscrepancy traits with JoeKuoD7 direction integers
- *     (the bridge generator's table, 1898 tabulated dimensions) instead of
+ *     (the bridge generator's table, 1,900 tabulated dimensions) instead of
  *     the traits' Jaeckel default (32 dimensions). Sobol dimension k is
  *     consumed as (step = k / factors + 1, asset = k % factors).
  *   Sequence::PseudoRandom:
@@ -61,9 +61,26 @@
  *     is a reordering of low-discrepancy dimensions and changes nothing
  *     statistically for independent draws.
  *
+ *   Sequence::SobolScrambled (`scrambles` = K >= 2 replicates):
+ *     replicate r = 0 .. K-1 runs paths / K paths on its own generator,
+ *     Burley2020SobolBrownianBridgeRsg(factors, steps, Diagonal, seed,
+ *     JoeKuoD7, ScrambleSeed(seed, r)) with the bridge, else
+ *     InverseCumulativeRsg<Burley2020SobolRsg, InverseCumulativeNormal>(
+ *         Burley2020SobolRsg(dimension, seed, JoeKuoD7, ScrambleSeed(seed, r)))
+ *     (ql/math/randomnumbers/burley2020sobolrsg.hpp: Burley's hash-based
+ *     Owen scrambling of the same Sobol points, so each replicate is an
+ *     unbiased estimate and the replicates are independent). Replicates
+ *     run in order, each from the first point of its scrambled sequence.
+ *
  *   Sobol seed: QuantLib uses it only for direction integers beyond the
- *   tabulated 1898 dimensions (and seed 0 means clock-based there), so for
- *   smaller dimensions every seed gives the same stream.
+ *   tabulated dimensions (1,900 with JoeKuoD7: the stream of the first 1,900
+ *   dimensions is the same for every seed; seed 0 means clock-based beyond
+ *   them), so for smaller dimensions every seed gives the same stream.
+ *   Beyond the table QuantLib draws the direction integers at random (from
+ *   the seed) up to 21,200 dimensions, the number of primitive polynomials
+ *   it carries; RunPaths refuses a Sobol or SobolScrambled run of more
+ *   dimensions with a 400 (kMaxSobolDimension) instead of QuantLib's error
+ *   from inside the generator.
  *
  * Antithetic variates: every path from the generator's next sequence is
  * followed by its antithetic (the same Gaussian draws negated). The functor runs
@@ -76,7 +93,11 @@
  * variance over the samples. With Sobol it is the same sample statistic
  * (the points are not independent, so it is an indication, not a
  * confidence bound; the actual error of a low-discrepancy estimate is
- * usually far smaller).
+ * usually far smaller). With SobolScrambled the sample of the statistics is
+ * the replicate: mean = (sum of the K replicate means) / K, standard error
+ * = sqrt(unbiased variance of the replicate means / K), a randomised
+ * quasi-Monte Carlo estimate; the running means are taken after K/4, K/2
+ * and 3K/4 replicates.
  */
 
 #include <ql/methods/montecarlo/multipath.hpp>
@@ -90,8 +111,17 @@
 
 namespace quantra { namespace mc {
 
+/// Dimensions QuantLib's Sobol generators support (primitive polynomials
+/// modulo two in ql/math/randomnumbers/primitivepolynomials.cpp).
+constexpr QuantLib::Size kMaxSobolDimension = 21200;
+
+/// Scramble seed of replicate `replicate` of a SobolScrambled run:
+/// splitmix64(splitmix64(seed) + replicate) mod 2^32 (QuantLib seeds the
+/// scrambling's Mersenne Twister with 32 bits).
+unsigned long ScrambleSeed(unsigned long seed, QuantLib::Size replicate);
+
 struct PathEngineConfig {
-    enum class Sequence { Sobol, PseudoRandom };
+    enum class Sequence { Sobol, PseudoRandom, SobolScrambled };
 
     /// Simulated paths (functor calls); > 0, even when antithetic.
     QuantLib::Size paths = 0;
@@ -99,6 +129,9 @@ struct PathEngineConfig {
     Sequence sequence = Sequence::Sobol;
     bool antithetic = true;
     bool brownianBridge = true;
+    /// SobolScrambled: the number of replicates (>= 2; paths must split
+    /// evenly into them, into pairs with antithetic). Ignored otherwise.
+    QuantLib::Size scrambles = 0;
     /// Number of leading simulated paths returned in PathEngineResult::samplePaths
     /// (0 = none); must be <= paths.
     QuantLib::Size samplePaths = 0;
@@ -123,8 +156,13 @@ struct RunningMean {
 struct PathEngineResult {
     /// Simulated paths (functor calls).
     QuantLib::Size paths = 0;
-    /// Samples of the statistics: paths, or paths / 2 with antithetic.
+    /// Samples (paths, or antithetic pairs): paths, or paths / 2 with
+    /// antithetic.
     QuantLib::Size samples = 0;
+    /// Replicates the statistics are over (SobolScrambled), 1 otherwise; the
+    /// samples are simulated replicate by replicate, `samples / replicates`
+    /// each.
+    QuantLib::Size replicates = 1;
     /// Per accumulator.
     std::vector<QuantLib::Real> mean;
     std::vector<QuantLib::Real> standardError;
@@ -153,7 +191,10 @@ using PathFunctor =
  * else through QuantLib's MultiPathGenerator.
  *
  * 400 (QuantraInvalidArgument): paths == 0; antithetic with an odd number of
- * paths; nAccumulators == 0; samplePaths > paths. QUANTRA_ERROR (500): a null
+ * paths; nAccumulators == 0; samplePaths > paths; SobolScrambled with fewer
+ * than 2 scrambles or paths that do not split evenly into them; a Sobol or
+ * SobolScrambled run needing more than kMaxSobolDimension dimensions
+ * (factors x steps). QUANTRA_ERROR (500): a null
  * process array or a grid with fewer than two points. QuantLib exceptions
  * raised inside the processes (e.g. a local-vol surface that is not smooth
  * enough) propagate unchanged.

@@ -7,10 +7,14 @@ namespace quantra;
 /// note currency: the note pays in its own currency the performance of an
 /// index quoted in another one. The index keeps its own units and is
 /// simulated in the note currency's measure with the drift
-/// r_local - q - rho * sigma_S * sigma_FX (QuantLib QuantoTermStructure):
-/// r_local the rate of the underlying's currency (`discounting_curve`), q
-/// its dividend yield, sigma_S its volatility, sigma_FX the FX volatility
-/// and rho `fx_underlying_correlation`. Present iff the underlying's
+/// r_local - q - rho * sigma_S * sigma_FX: r_local the rate of the
+/// underlying's currency (`discounting_curve`), q its dividend yield,
+/// sigma_FX the FX volatility, rho `fx_underlying_correlation` and sigma_S
+/// its volatility: for a constant or term vol the Black vol (QuantLib
+/// QuantoTermStructure, a deterministic drift); for a strike-dependent vol
+/// the Dupire local vol at the simulated level and time, along each path
+/// (the local vol itself is derived from the surface on the underlying's
+/// own curves, r_local and q). Present iff the underlying's
 /// currency differs from `StructuredNote.currency` (400 either way
 /// otherwise: a quanto block on a same-currency underlying, or none on a
 /// foreign one).
@@ -216,8 +220,15 @@ table UpsideParticipation {
 table MonteCarloSpec {
     /// Number of simulated paths (antithetic pairs count as two paths).
     /// Presence-required and > 0; a power of two is recommended with Sobol.
+    /// With SobolScrambled a multiple of `scrambles` (of 2 x `scrambles`
+    /// with antithetic).
     paths:uint = null;
-    /// Seed of the random sequence (Sobol scrambling / Mersenne Twister).
+    /// Seed of the random sequence: the Mersenne Twister's seed; for Sobol
+    /// and SobolScrambled the seed of the direction integers QuantLib draws
+    /// beyond its table of 1,900 dimensions (the stream does not depend on
+    /// it below that) and, for SobolScrambled, the root of the scramble
+    /// seeds (replicate r is scrambled with splitmix64(splitmix64(seed) +
+    /// r) mod 2^32). Must be > 0 with Sobol and SobolScrambled.
     seed:ulong = 42;
     /// Random-number source.
     sequence:enums.RandomSequence = Sobol;
@@ -249,6 +260,13 @@ table MonteCarloSpec {
     /// were floored and the refusals floored. A floored fraction above about
     /// 1e-3 means the surface is not usable for the note: recalibrate it.
     local_vol_floor:double = null;
+    /// Number of independent scrambles (replicates) of a SobolScrambled
+    /// run. Required (400) with `sequence` SobolScrambled, at least 2 (8 to
+    /// 32 is usual), and `paths` must split evenly into them (into pairs
+    /// with antithetic); must be absent with any other sequence. The
+    /// reported standard error is the standard deviation of the replicate
+    /// means over sqrt(scrambles).
+    scrambles:uint = null;
 }
 
 /// A structured note on a basket of equity indices: a strip of observation
@@ -258,7 +276,8 @@ table MonteCarloSpec {
 /// geared puts are all configurations of these fields; there is one payoff
 /// walk, not one product per shape. Priced by Monte Carlo under correlated
 /// Black-Scholes (or local-vol) dynamics with quanto drift adjustments,
-/// discounted on `discounting_curve` plus `funding_spread_bp`.
+/// discounted on `discounting_curve` plus `funding_spread_bp`, or on
+/// `funding_curve` when given.
 table StructuredNote {
     /// Trade identifier echoed in the response. Required.
     trade_id:string (required);
@@ -286,12 +305,15 @@ table StructuredNote {
     /// observation without a call, ISO, on or after the final
     /// `observation_date`. Required.
     maturity_payment_date:string (required);
-    /// Id of the note-currency discount curve in pricing.rates.curves
-    /// (OIS or funding curve). Required.
+    /// Id of the note-currency risk-free (OIS) curve in pricing.rates.curves:
+    /// the drift of every note-currency underlying, and the curve the cash
+    /// flows are discounted on (plus `funding_spread_bp`) when
+    /// `funding_curve` is absent. Required.
     discounting_curve:string (required);
     /// Issuer funding spread in basis points added to `discounting_curve`
     /// as a flat zero spread (QuantLib ZeroSpreadedTermStructure) for
-    /// discounting every cash flow. 0 = discount on the curve as is.
+    /// discounting every cash flow. 0 = discount on the curve as is. Must
+    /// be 0 (or absent) when `funding_curve` is given (400 naming both).
     funding_spread_bp:double = 0.0;
     /// Id of the `CorrelationMatrixSpec` in pricing.correlations.matrices;
     /// its labels must be exactly the basket's underlying ids. Required
@@ -313,6 +335,14 @@ table StructuredNote {
     upside:UpsideParticipation;
     /// Simulation settings. Required.
     monte_carlo:MonteCarloSpec (required);
+    /// Optional id of the issuer's funding curve in pricing.rates.curves
+    /// (note currency): every cash flow is discounted on it, read by date
+    /// as the other curves, while the underlyings keep drifting on
+    /// `discounting_curve`. A term structure of funding in place of the
+    /// flat `funding_spread_bp`, which must then be 0 or absent (400 naming
+    /// both). Absent = discounting on `discounting_curve` plus
+    /// `funding_spread_bp`.
+    funding_curve:string;
 }
 
 root_type StructuredNote;

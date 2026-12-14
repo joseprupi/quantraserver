@@ -64,6 +64,9 @@ from ql_reference import load_json, structured_note_ql
 BNP = "structured_note/bnp_quad_index_classic_autocall_xs2741509801.json"
 SANTANDER = "structured_note/santander_quad_index_low_hurdle_autocall_xs3109492564.json"
 TWO_ASSET_FILE = "structured_note/synthetic_two_asset_worst_of_flat_vol_autocall.json"
+QUANTO_SURFACE_FILE = "structured_note/synthetic_quanto_index_on_surface_autocall.json"
+FUNDING_SCRAMBLED_FILE = \
+    "structured_note/synthetic_two_asset_funding_curve_scrambled_sobol.json"
 
 AS_OF = "2026-10-21"
 REL_TOL = 1e-9
@@ -293,6 +296,29 @@ def surface_vol_request():
         correlation=[[1.0, 0.4], [0.4, 1.0]], trade_id="SYNTHETIC_SURFACE_VOL")
 
 
+def quanto_surface_request(rho=0.3, paths=256):
+    """A EUR index on a skewed strike x expiry surface, quanto'd into the USD
+    note, next to a flat-vol USD index, rho = 0.4, on a 252-steps-per-year
+    grid: the local vol is derived on the index's own EUR curve and dividend
+    curve, and the quanto drift -rho sigma_loc(t, S_t) sigma_FX(t) is read at
+    the simulated level on every step."""
+    strikes = [1000.0, 2500.0, 3500.0, 4000.0, 4500.0, 5500.0, 8000.0]
+    expiries = [(6, "Months"), (1, "Years"), (2, "Years")]
+    rows = [[0.40, 0.30, 0.245, 0.22, 0.20, 0.185, 0.18],
+            [0.38, 0.29, 0.24, 0.22, 0.205, 0.19, 0.185],
+            [0.36, 0.28, 0.235, 0.22, 0.21, 0.195, 0.19]]
+    mc = {"paths": paths, "seed": 42, "sequence": "Sobol", "antithetic": True,
+          "brownian_bridge": True, "steps_per_year": 252}
+    return _synthetic(
+        [_asset("IDX_EUR", _surface_vol("IDX_EUR_SURF", expiries, strikes,
+                                        [v for row in rows for v in row]),
+                currency="EUR", spot=4000.0, initial=4000.0, dividend=0.03,
+                local_rate=0.025, fx_rate=1.1, fx_vol=0.10, rho=rho),
+         _usd_partner()],
+        _events(QUARTERLY_1Y[1::2], 0.03), mc,
+        correlation=[[1.0, 0.4], [0.4, 1.0]], trade_id="SYNTHETIC_QUANTO_SURFACE")
+
+
 def phoenix_daily_request():
     """Phoenix: 2 % quarterly coupon at 80 % paid when earned, 100 % call,
     memory on, 65 % barrier observed on the daily closes (52 steps/year)."""
@@ -325,6 +351,62 @@ def sobol_no_bridge_request():
     return req
 
 
+def funding_curve_request():
+    """The two-asset note discounted on a separate funding curve (flat 5.2 %
+    against the 4 % note curve the indices drift on) instead of the note
+    curve plus a flat spread."""
+    req = two_asset_request()
+    req["pricing"]["rates"]["curves"].append(_flat_curve("USD_FUNDING", 0.052))
+    note = req["notes"][0]
+    note.pop("funding_spread_bp")
+    note["funding_curve"] = "USD_FUNDING"
+    note["trade_id"] = "SYNTHETIC_FUNDING_CURVE"
+    return req
+
+
+def scrambled_request(scrambles=8, bridge=True, antithetic=True, paths=1024):
+    """The two-asset note on scrambled Sobol points (Burley 2020), the paths
+    split into `scrambles` independent replicates."""
+    req = two_asset_request()
+    req["notes"][0]["monte_carlo"] = {"paths": paths, "seed": 42, "sequence": "SobolScrambled",
+                                      "scrambles": scrambles, "antithetic": antithetic,
+                                      "brownian_bridge": bridge}
+    req["notes"][0]["trade_id"] = "SYNTHETIC_SOBOL_SCRAMBLED"
+    return req
+
+
+def funding_curve_scrambled_request():
+    """The funding-curve note on 4096 scrambled Sobol paths (16 scrambles):
+    the catalog case of the funding curve and of the randomised
+    quasi-Monte Carlo standard error (examples/data/structured_note/
+    synthetic_two_asset_funding_curve_scrambled_sobol.json)."""
+    req = funding_curve_request()
+    req["notes"][0]["monte_carlo"] = {"paths": 4096, "seed": 42, "sequence": "SobolScrambled",
+                                      "scrambles": 16, "antithetic": True,
+                                      "brownian_bridge": True}
+    req["notes"][0]["trade_id"] = "SYNTHETIC_FUNDING_CURVE_SCRAMBLED"
+    return req
+
+
+def quanto_surface_example_request():
+    """The quanto index on a surface at 4096 paths: the catalog case of the
+    quanto drift along the path (examples/data/structured_note/
+    synthetic_quanto_index_on_surface_autocall.json)."""
+    req = quanto_surface_request(paths=4096)
+    req["notes"][0]["trade_id"] = "SYNTHETIC_QUANTO_INDEX_ON_SURFACE"
+    return req
+
+
+def scrambled_surface_request():
+    """The quanto surface note (local vol, fine grid) on scrambled Sobol
+    points without the bridge, 4 scrambles."""
+    req = quanto_surface_request()
+    req["notes"][0]["monte_carlo"].update(
+        {"sequence": "SobolScrambled", "scrambles": 4, "brownian_bridge": False})
+    req["notes"][0]["trade_id"] = "SYNTHETIC_SCRAMBLED_SURFACE"
+    return req
+
+
 def three_asset_repair_request():
     """Three USD indices on a singular correlation matrix (det = 1 + 2 x 0.9
     x 0.9 x 0.62 - 0.81 - 0.81 - 0.3844 = 0, accepted as positive
@@ -348,6 +430,12 @@ SYNTHETIC_CASES = {
     "quanto_eur": quanto_request,
     "term_vol": term_vol_request,
     "surface_vol_fine_grid": surface_vol_request,
+    "quanto_surface_fine_grid": quanto_surface_request,
+    "funding_curve": funding_curve_request,
+    "sobol_scrambled_bridge": scrambled_request,
+    "sobol_scrambled_no_bridge_no_antithetic": lambda: scrambled_request(
+        scrambles=16, bridge=False, antithetic=False),
+    "sobol_scrambled_quanto_surface": scrambled_surface_request,
     "phoenix_daily_barrier": phoenix_daily_request,
     "pseudo_random_no_bridge": pseudo_random_request,
     "sobol_no_bridge_no_antithetic": sobol_no_bridge_request,
@@ -423,10 +511,11 @@ SCOTIA_FILE = "structured_note/scotia_autocallable_trigger_ndx_rty_us06419jme72.
 
 
 @pytest.mark.parametrize("filename", [BNP, SANTANDER, TWO_ASSET_FILE, SINGLE_UNDERLYING_FILE,
-                                      SCOTIA_FILE],
+                                      SCOTIA_FILE, QUANTO_SURFACE_FILE, FUNDING_SCRAMBLED_FILE],
                          ids=["bnp_xs2741509801", "santander_xs3109492564",
                               "two_assets_rho_0_7", "single_underlying_reverse_convertible",
-                              "scotia_us06419jme72_is_final"])
+                              "scotia_us06419jme72_is_final", "quanto_index_on_surface",
+                              "funding_curve_scrambled_sobol"])
 def test_example_parity(client, data_dir, filename):
     request = load_json(data_dir / filename)
     _assert_parity(_post(client, request), structured_note_ql(request))
@@ -443,6 +532,14 @@ def test_synthetic_parity(client, case):
 def test_two_asset_example_file_is_the_builder_output(data_dir):
     """The committed synthetic example is exactly `two_asset_request()`."""
     assert load_json(data_dir / TWO_ASSET_FILE) == two_asset_request()
+
+
+@pytest.mark.parametrize("filename, builder", [
+    (QUANTO_SURFACE_FILE, quanto_surface_example_request),
+    (FUNDING_SCRAMBLED_FILE, funding_curve_scrambled_request),
+], ids=["quanto_surface", "funding_curve_scrambled"])
+def test_example_files_are_the_builder_output(data_dir, filename, builder):
+    assert load_json(data_dir / filename) == builder()
 
 
 def test_model_echo_matches_the_reference_grid(client):
@@ -466,7 +563,7 @@ def test_model_echo_matches_the_reference_grid(client):
 
 
 def test_sobol_seed_does_not_change_the_stream(client):
-    """QuantLib uses the Sobol seed only beyond the 1898 tabulated
+    """QuantLib uses the Sobol seed only beyond the 1,900 tabulated
     dimensions; at the dimensions of these notes every seed is the same
     stream, which is what lets the reference use the default seed."""
     base = two_asset_request()
@@ -475,6 +572,33 @@ def test_sobol_seed_does_not_change_the_stream(client):
     a, b = _post(client, base), _post(client, other)
     assert a["npv"] == b["npv"] and a["standard_error"] == b["standard_error"]
     assert a["seed"] == 42 and b["seed"] == 7
+
+
+def test_scrambled_sobol_standard_error_is_a_real_error_estimate(client):
+    """SobolScrambled: the reported standard error is the dispersion of
+    independent replicate means, so it predicts how far the price of another
+    seed (other scrambles, same points) lands. Twelve seeds of the two-asset
+    note: the observed standard deviation of the twelve prices is within a
+    factor of two of the mean reported standard error, and every price is
+    within 4 of its own standard errors of the mean of the others."""
+    prices, errors = [], []
+    for seed in range(1, 13):
+        req = scrambled_request(scrambles=8)
+        req["notes"][0]["monte_carlo"]["seed"] = seed
+        note = _post(client, req)
+        assert note["seed"] == seed
+        assert note["terms"]["sequence"] == "SobolScrambled" and note["terms"]["scrambles"] == 8
+        prices.append(note["npv"])
+        errors.append(note["standard_error"])
+    mean = sum(prices) / len(prices)
+    observed = math.sqrt(sum((p - mean) ** 2 for p in prices) / (len(prices) - 1))
+    reported = sum(errors) / len(errors)
+    assert 0.5 < observed / reported < 2.0, (observed, reported)
+    for p, se in zip(prices, errors):
+        assert abs(p - mean) < 4.0 * se, (p, mean, se)
+    # The plain Sobol estimate of the same note is within the noise of them.
+    plain = _post(client, two_asset_request())
+    assert abs(plain["npv"] - mean) < 4.0 * reported
 
 
 def test_pseudo_random_seed_changes_the_price(client):
@@ -515,6 +639,12 @@ DIAGNOSTIC_CASES = {
         lambda data_dir: _with_diagnostics(two_asset_request(), 8),
     "phoenix_daily_barrier_all_blocks":
         lambda data_dir: _with_diagnostics(phoenix_daily_request(), 8),
+    "quanto_surface_all_blocks":
+        lambda data_dir: _with_diagnostics(quanto_surface_request(), 4),
+    "funding_curve_all_blocks":
+        lambda data_dir: _with_diagnostics(funding_curve_request(), 4),
+    "sobol_scrambled_all_blocks":
+        lambda data_dir: _with_diagnostics(scrambled_request(), 4),
 }
 
 
@@ -619,10 +749,25 @@ GREEKS_CASES = {
     # Three assets whose bumped matrix must be repaired.
     "three_assets_correlation_repair":
         lambda data_dir: three_asset_repair_request(),
+    # A quanto index on a surface (local vol on its own curves, quanto drift
+    # along the path): the spot and vol bumps re-derive its local vol, the
+    # rate bump leaves its drift alone.
+    "quanto_surface_local_vol":
+        lambda data_dir: _with_greeks(quanto_surface_request(), {}),
+    # Funding DV01 on the funding curve; rho moves the drift only.
+    "funding_curve":
+        lambda data_dir: _with_greeks(funding_curve_request(), {}),
+    # Scrambled Sobol: the differences and their standard errors over the
+    # replicates.
+    "sobol_scrambled":
+        lambda data_dir: _with_greeks(scrambled_request(), {}),
 }
 GREEKS_REPAIRED = {"bnp_xs2741509801_greeks_example_8192_paths": False,
                    "single_underlying_non_default_bumps": None,
-                   "three_assets_correlation_repair": True}
+                   "three_assets_correlation_repair": True,
+                   "quanto_surface_local_vol": False,
+                   "funding_curve": False,
+                   "sobol_scrambled": False}
 
 
 def _rounding_level_greek_standard_error(key, a, b, x, y):

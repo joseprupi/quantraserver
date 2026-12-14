@@ -426,3 +426,27 @@ def test_single_underlying_with_correlation_id_is_400(client, data_dir):
     req["notes"][0]["correlation_id"] = "ANY"
     status, body = _post(client, req)
     assert status == 400 and "correlation_id: must be absent with a single underlying" in body
+
+
+def test_discrete_dividends_ahead_are_refused_past_ones_change_nothing(client, data_dir):
+    """The note simulates on the dividend curve only: a discrete cash
+    dividend still ahead would be ignored, so it is a 400 naming the
+    underlying and the field; one whose ex-date is on or before the
+    valuation date moves no forward and leaves the price as it was."""
+    with open(data_dir / "structured_note/single_underlying_reverse_convertible.json") as fh:
+        req = json.load(fh)
+    status, body = _post(client, req)
+    assert status == 200, body[:400]
+    base = json.loads(body)["notes"][0]
+    as_of = req["pricing"]["as_of_date"]
+    underlying = req["pricing"]["equity"]["equity_underlyings"][0]
+    underlying["discrete_dividends"] = [{"ex_date": as_of, "amount": 10.0}]
+    status, body = _post(client, req)
+    assert status == 200, body[:400]
+    assert json.loads(body)["notes"][0]["npv"] == base["npv"]
+    underlying["discrete_dividends"].append({"ex_date": "2099-01-02", "amount": 10.0})
+    status, body = _post(client, req)
+    assert status == 400, body[:400]
+    assert (f"notes[0].underlyings[0].underlying_id '{underlying['id']}': "
+            "pricing.equity.equity_underlyings[].discrete_dividends[1] (ex_date 2099-01-02) "
+            "is after the valuation date") in body, body[:400]
