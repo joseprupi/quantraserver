@@ -29,7 +29,7 @@ namespace quantra {
 
 enum class BasketPerformanceRule { WorstOf, BestOf, Average };
 enum class CapitalBarrierMonitoring { European, DailyClose };
-enum class RandomSequenceKind { Sobol, PseudoRandom };
+enum class RandomSequenceKind { Sobol, PseudoRandom, SobolScrambled };
 enum class StructuredNoteStatus { Alive, Called, Matured };
 
 /// A close on a past observation date (`BasketUnderlying.historical_levels`).
@@ -103,6 +103,8 @@ struct MonteCarloData {
     bool brownianBridge = true;
     std::optional<unsigned int> stepsPerYear;
     std::optional<double> localVolFloor;
+    /// SobolScrambled: the number of independent scrambles (replicates).
+    std::optional<unsigned int> scrambles;
 };
 
 struct StructuredNoteTrade {
@@ -117,6 +119,9 @@ struct StructuredNoteTrade {
     QuantLib::Date maturityPaymentDate;
     std::string discountingCurveId;
     double fundingSpreadBp = 0.0;
+    /// `funding_curve`: the curve the cash flows are discounted on in place
+    /// of `discountingCurveId` plus the spread; empty = none.
+    std::string fundingCurveId;
     std::string correlationId;
     /// Uniform shift of every off-diagonal correlation before pricing;
     /// absent = none.
@@ -211,6 +216,10 @@ struct NoteTermsEcho {
     bool brownianBridge = true;
     std::optional<unsigned int> stepsPerYear;
     std::optional<double> localVolFloor;
+    /// `funding_curve`; empty = none.
+    std::string fundingCurveId;
+    /// `monte_carlo.scrambles` (SobolScrambled only).
+    std::optional<unsigned int> scrambles;
 };
 
 struct NoteResolvedEvent {

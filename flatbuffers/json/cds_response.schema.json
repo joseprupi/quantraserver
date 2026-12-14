@@ -215,7 +215,7 @@
     },
     "quantra_enums_RandomSequence" : {
       "type" : "string",
-      "enum": ["Sobol", "PseudoRandom"]
+      "enum": ["Sobol", "PseudoRandom", "SobolScrambled"]
     },
     "quantra_enums_StructuredNoteStatus" : {
       "type" : "string",

@@ -3,7 +3,7 @@
   "info": {
     "title": "Quantra Pricing API",
     "description": "\n## QuantLib-powered Financial Instrument Pricing API\n\nQuantra provides a high-performance JSON HTTP API for pricing financial instruments using the QuantLib library.\n\n### Supported Products\n\n| Product | Endpoint | Description |\n|---------|----------|-------------|\n| Fixed Rate Bond | `/price-fixed-rate-bond` | Price fixed coupon bonds |\n| Floating Rate Bond | `/price-floating-rate-bond` | Price floating rate notes |\n| Vanilla Swap | `/price-vanilla-swap` | Price interest rate swaps |\n| Zero Coupon Inflation Swap | `/price-zero-coupon-inflation-swap` | Price zero-coupon inflation swaps |\n| Year-on-Year Inflation Swap | `/price-year-on-year-inflation-swap` | Price year-on-year inflation swaps |\n| OIS Swap | `/price-ois-swap` | Price overnight indexed swaps |\n| Basis Swap | `/price-basis-swap` | Price two-floating-leg basis swaps |\n| FRA | `/price-fra` | Price forward rate agreements |\n| Cap/Floor | `/price-cap-floor` | Price interest rate caps and floors |\n| Swaption | `/price-swaption` | Price swaptions |\n| CDS | `/price-cds` | Price credit default swaps |\n| Bootstrap Curves | `/bootstrap-curves` | Bootstrap yield curves and extract rates |\n| Bootstrap Inflation Curves | `/bootstrap-inflation-curves` | Bootstrap inflation curves and extract zero/YoY rates |\n| Vol Surface Sampler | `/sample-vol-surfaces` | Sample volatility surfaces on expiry/tenor/strike grids |\n| Calendar Business Days | `/calendar-business-days` | List business days for a calendar and date range |\n| Calendar Holidays | `/calendar-holidays` | List holidays for a calendar and date range |\n| Calendar Advance | `/calendar-advance` | Advance a date by period using calendar conventions |\n| Calibrate Swaption Model | `/calibrate-swaption-model` | Calibrate Hull-White model parameters from swaption vol surface |\n| Calibrate Swaption Vol | `/calibrate-swaption-vol` | Calibrate a SABR swaption volatility surface and return diagnostics |\n| Equity Option | `/price-equity-option` | Price equity vanilla/barrier options |\n| Zero Coupon Bond | `/price-zero-coupon-bond` | Price zero-coupon (single redemption) bonds |\n| Zero Coupon Swap | `/price-zero-coupon-swap` | Price zero-coupon fixed-vs-compounded-floating swaps |\n| Year-on-Year Inflation Cap/Floor | `/price-year-on-year-inflation-cap-floor` | Price year-on-year inflation caps, floors, and collars |\n| Callable Fixed Rate Bond | `/price-callable-fixed-rate-bond` | Price callable/puttable fixed-rate bonds on a Hull-White tree |\n| FX Forward | `/price-fx-forward` | Price outright FX forwards off an FX spot and two discount curves |\n| Cross-Currency Swap | `/price-cross-currency-swap` | Price cross-currency swaps (two SwapLeg entries in two currencies, fixed / IBOR / overnight coupons, principal exchanges) |\n| Commodity Swap | `/price-commodity-swap` | Price commodity swaps (fixed price against the average of a futures contract or a spot price, or two floating legs) |\n| Build Commodity Curves | `/build-commodity-curves` | Build a futures contract's month prices from futures prices and average-price quotes (one linear system, then interpolation of the untouched months), ready to paste into a commodity swap request, with a build report |\n| Structured Note | `/price-structured-note` | Price structured notes on equity-index baskets (autocallables, Phoenix / Athena coupons, capital barriers) by Monte Carlo |\n| Calibrate Implied Forwards | `/calibrate-implied-forwards` | Implied forwards, funding and dividend yields per expiry from listed-option quotes (put-call parity fit), with a ready-to-use dividend curve |\n| Calibrate Vol Surface | `/calibrate-vol-surface` | Black implied-vol surface from listed-option quotes (Andreasen-Huge, SVI per expiry or eSSVI), as ready-to-paste payloads with one arbitrage-free flag each |\n| Validate Vol Surface | `/validate-vol-surface` | Test any equity Black vol surface against listed-option quotes: Black-76 fit per quote, local-vol arbitrage scan as a note reads it, optional Monte Carlo repricing; tables by moneyness band and maturity, verdicts |\n| Calibrate Correlation | `/calibrate-correlation` | Correlation matrix from price histories (aligned returns, Ledoit-Wolf shrinkage, eigenvalue floor), as a ready-to-paste `CorrelationMatrixSpec` |\n| Status | `/status` | Runtime health and worker aggregation |\n| Meta | `/meta` | Service/version/build metadata |\n| Health | `/health` | Lightweight liveness check |\n\n### Quick Start\n\n```bash\n# Health check\ncurl http://localhost:8080/health\n\n# Price a fixed rate bond\ncurl -X POST http://localhost:8080/price-fixed-rate-bond \\\n  -H \"Content-Type: application/json\" \\\n  -d @examples/data/bonds/fixed_rate_bond_request.json\n```\n",
-    "version": "0.17.6",
+    "version": "0.18.0",
     "contact": {
       "name": "Quantra API Support",
       "url": "https://github.com/joseprupi/quantraserver"
@@ -2917,7 +2917,8 @@
         "type": "string",
         "enum": [
           "Sobol",
-          "PseudoRandom"
+          "PseudoRandom",
+          "SobolScrambled"
         ]
       },
       "quantra_enums_StructuredNoteStatus": {
@@ -10656,7 +10657,7 @@
       },
       "quantra_QuantoSpec": {
         "type": "object",
-        "description": "Quanto treatment of one basket underlying whose currency differs from the\nnote currency: the note pays in its own currency the performance of an\nindex quoted in another one. The index keeps its own units and is\nsimulated in the note currency's measure with the drift\nr_local - q - rho * sigma_S * sigma_FX (QuantLib QuantoTermStructure):\nr_local the rate of the underlying's currency (`discounting_curve`), q\nits dividend yield, sigma_S its volatility, sigma_FX the FX volatility\nand rho `fx_underlying_correlation`. Present iff the underlying's\ncurrency differs from `StructuredNote.currency` (400 either way\notherwise: a quanto block on a same-currency underlying, or none on a\nforeign one).",
+        "description": "Quanto treatment of one basket underlying whose currency differs from the\nnote currency: the note pays in its own currency the performance of an\nindex quoted in another one. The index keeps its own units and is\nsimulated in the note currency's measure with the drift\nr_local - q - rho * sigma_S * sigma_FX: r_local the rate of the\nunderlying's currency (`discounting_curve`), q its dividend yield,\nsigma_FX the FX volatility, rho `fx_underlying_correlation` and sigma_S\nits volatility: for a constant or term vol the Black vol (QuantLib\nQuantoTermStructure, a deterministic drift); for a strike-dependent vol\nthe Dupire local vol at the simulated level and time, along each path\n(the local vol itself is derived from the surface on the underlying's\nown curves, r_local and q). Present iff the underlying's\ncurrency differs from `StructuredNote.currency` (400 either way\notherwise: a quanto block on a same-currency underlying, or none on a\nforeign one).",
         "properties": {
           "discounting_curve": {
             "type": "string",
@@ -10815,13 +10816,13 @@
         "properties": {
           "paths": {
             "type": "integer",
-            "description": "Number of simulated paths (antithetic pairs count as two paths).\nPresence-required and > 0; a power of two is recommended with Sobol.",
+            "description": "Number of simulated paths (antithetic pairs count as two paths).\nPresence-required and > 0; a power of two is recommended with Sobol.\nWith SobolScrambled a multiple of `scrambles` (of 2 x `scrambles`\nwith antithetic).",
             "minimum": 0,
             "maximum": 4294967295
           },
           "seed": {
             "type": "integer",
-            "description": "Seed of the random sequence (Sobol scrambling / Mersenne Twister).",
+            "description": "Seed of the random sequence: the Mersenne Twister's seed; for Sobol\nand SobolScrambled the seed of the direction integers QuantLib draws\nbeyond its table of 1,900 dimensions (the stream does not depend on\nit below that) and, for SobolScrambled, the root of the scramble\nseeds (replicate r is scrambled with splitmix64(splitmix64(seed) +\nr) mod 2^32). Must be > 0 with Sobol and SobolScrambled.",
             "minimum": 0,
             "maximum": 18446744073709551615
           },
@@ -10845,13 +10846,19 @@
           "local_vol_floor": {
             "type": "number",
             "description": "Optional safety net for a strike-dependent surface simulated as\nDupire local vol. Absent: QuantLib's LocalVolSurface as is; a read\nit refuses (total variance decreasing in time, negative local\nvariance) is a 400 naming the surface. Present (> 0, finite; 400\notherwise, and 400 when no underlying is simulated as local vol):\nthe local vol simulated is max(Dupire, local_vol_floor), and a read\nQuantLib would refuse takes the floor instead. Where no floor applies\nthe local vol is QuantLib's to the bit. The response's\n`model.underlyings[]` reports the fraction of local vol reads that\nwere floored and the refusals floored. A floored fraction above about\n1e-3 means the surface is not usable for the note: recalibrate it."
+          },
+          "scrambles": {
+            "type": "integer",
+            "description": "Number of independent scrambles (replicates) of a SobolScrambled\nrun. Required (400) with `sequence` SobolScrambled, at least 2 (8 to\n32 is usual), and `paths` must split evenly into them (into pairs\nwith antithetic); must be absent with any other sequence. The\nreported standard error is the standard deviation of the replicate\nmeans over sqrt(scrambles).",
+            "minimum": 0,
+            "maximum": 4294967295
           }
         },
         "additionalProperties": false
       },
       "quantra_StructuredNote": {
         "type": "object",
-        "description": "A structured note on a basket of equity indices: a strip of observation\nevents (autocall and/or coupon tests on the basket performance), a coupon\ncarry rule, and capital protection at maturity. Classic and snowball\nautocalls, low-hurdle finals, Phoenix coupons, step-down triggers and\ngeared puts are all configurations of these fields; there is one payoff\nwalk, not one product per shape. Priced by Monte Carlo under correlated\nBlack-Scholes (or local-vol) dynamics with quanto drift adjustments,\ndiscounted on `discounting_curve` plus `funding_spread_bp`.",
+        "description": "A structured note on a basket of equity indices: a strip of observation\nevents (autocall and/or coupon tests on the basket performance), a coupon\ncarry rule, and capital protection at maturity. Classic and snowball\nautocalls, low-hurdle finals, Phoenix coupons, step-down triggers and\ngeared puts are all configurations of these fields; there is one payoff\nwalk, not one product per shape. Priced by Monte Carlo under correlated\nBlack-Scholes (or local-vol) dynamics with quanto drift adjustments,\ndiscounted on `discounting_curve` plus `funding_spread_bp`, or on\n`funding_curve` when given.",
         "properties": {
           "trade_id": {
             "type": "string",
@@ -10894,11 +10901,11 @@
           },
           "discounting_curve": {
             "type": "string",
-            "description": "Id of the note-currency discount curve in pricing.rates.curves\n(OIS or funding curve). Required."
+            "description": "Id of the note-currency risk-free (OIS) curve in pricing.rates.curves:\nthe drift of every note-currency underlying, and the curve the cash\nflows are discounted on (plus `funding_spread_bp`) when\n`funding_curve` is absent. Required."
           },
           "funding_spread_bp": {
             "type": "number",
-            "description": "Issuer funding spread in basis points added to `discounting_curve`\nas a flat zero spread (QuantLib ZeroSpreadedTermStructure) for\ndiscounting every cash flow. 0 = discount on the curve as is."
+            "description": "Issuer funding spread in basis points added to `discounting_curve`\nas a flat zero spread (QuantLib ZeroSpreadedTermStructure) for\ndiscounting every cash flow. 0 = discount on the curve as is. Must\nbe 0 (or absent) when `funding_curve` is given (400 naming both)."
           },
           "correlation_id": {
             "type": "string",
@@ -10913,6 +10920,10 @@
           },
           "monte_carlo": {
             "$ref": "#/components/schemas/quantra_MonteCarloSpec"
+          },
+          "funding_curve": {
+            "type": "string",
+            "description": "Optional id of the issuer's funding curve in pricing.rates.curves\n(note currency): every cash flow is discounted on it, read by date\nas the other curves, while the underlyings keep drifting on\n`discounting_curve`. A term structure of funding in place of the\nflat `funding_spread_bp`, which must then be 0 or absent (400 naming\nboth). Absent = discounting on `discounting_curve` plus\n`funding_spread_bp`."
           }
         },
         "required": [
@@ -12074,6 +12085,16 @@
           "local_vol_floor": {
             "type": "number",
             "description": "The request's `monte_carlo.local_vol_floor`; absent when none."
+          },
+          "funding_curve": {
+            "type": "string",
+            "description": "The request's `funding_curve`; absent when none (discounting on\n`discounting_curve` plus `funding_spread_bp`)."
+          },
+          "scrambles": {
+            "type": "integer",
+            "description": "The request's `monte_carlo.scrambles` (SobolScrambled); absent with\nany other sequence.",
+            "minimum": 0,
+            "maximum": 4294967295
           }
         },
         "required": [
@@ -12201,7 +12222,7 @@
           },
           "quanto_drift": {
             "type": "number",
-            "description": "Quanto drift adjustment -rho * sigma_S * sigma_FX applied\n(annualised, in rate units, at the first observation); absent for a\nsame-currency underlying."
+            "description": "Quanto drift adjustment -rho * sigma_S * sigma_FX (annualised, in\nrate units, at the first observation, sigma_S the Black vol at\n`initial_level`); absent for a same-currency underlying. For a\nconstant or term vol it is the adjustment applied; for a local-vol\nunderlying the simulation applies -rho * sigma_loc(S_t, t) *\nsigma_FX(t) along each path and this is that drift read at the\ninitial level, an indication."
           },
           "local_vol_floor": {
             "type": "number",
@@ -12392,14 +12413,14 @@
           },
           "funding_dv01": {
             "type": "number",
-            "description": "NPV change per +1bp of funding spread: the spread shifted by\n+`funding_bump_bp` on the discounting only (the processes drift on\nthe plain curve), (V(s + bump) - V0) / funding_bump_bp."
+            "description": "NPV change per +1bp of funding spread: the spread shifted by\n+`funding_bump_bp` on the discounting only (the processes drift on\nthe plain curve), (V(s + bump) - V0) / funding_bump_bp. With a\n`funding_curve`, a zero spread of +`funding_bump_bp` on that curve."
           },
           "funding_dv01_standard_error": {
             "type": "number"
           },
           "rho": {
             "type": "number",
-            "description": "NPV change per +1bp parallel move of `discounting_curve`: a\ncontinuously compounded zero spread of +`rate_bump_bp` on the note\ncurve, applied both to the processes' risk-free rate (the drift of a\nnote-currency underlying; a quanto underlying's drift is r_local - q\n- rho sigma_S sigma_FX and does not move, its quanto curve is\nrebuilt on the shifted note curve) and to the discounting of every\ncash flow, the funding spread staying on top; (V(r + bump) - V0) /\nrate_bump_bp."
+            "description": "NPV change per +1bp parallel move of `discounting_curve`: a\ncontinuously compounded zero spread of +`rate_bump_bp` on the note\ncurve, applied both to the processes' risk-free rate (the drift of a\nnote-currency underlying; a quanto underlying's drift is r_local - q\n- rho sigma_S sigma_FX and does not move, its quanto curve is\nrebuilt on the shifted note curve) and to the discounting of every\ncash flow, the funding spread staying on top; (V(r + bump) - V0) /\nrate_bump_bp. With a `funding_curve` the discounting stays on that\ncurve and only the drift moves."
           },
           "rho_standard_error": {
             "type": "number"
@@ -12439,7 +12460,7 @@
           },
           "forwards": {
             "type": "array",
-            "description": "Forward level at each observation date: spot x D_div(t) / D_note(t)\nwith D_div the process's dividend curve (the QuantoTermStructure for\na quanto underlying, so the quanto drift is included) and D_note the\nnote's discounting curve without the funding spread, both at the\nActual/365 (Fixed) time t of the simulation grid. This is the level\nthe deterministic forward walk of `checks` uses.",
+            "description": "Forward level at each observation date: spot x D_div(t) / D_note(t)\nwith D_div the dividend curve (for a quanto underlying the\nQuantoTermStructure with sigma_S at `initial_level`, so the quanto\ndrift is included: the drift the simulation applies for a constant\nor term vol, an indication for a local-vol underlying, whose quanto\ndrift follows the path) and D_note the note's discounting curve\nwithout the funding spread, both at the Actual/365 (Fixed) time t of\nthe simulation grid. This is the level the deterministic forward\nwalk of `checks` uses.",
             "items": {
               "type": "number"
             }
@@ -12474,7 +12495,7 @@
           },
           "quanto_drift_bp": {
             "type": "number",
-            "description": "Quanto drift adjustment applied, -rho x sigma_S x sigma_FX in basis\npoints per year, with sigma_S the underlying's Black vol at\n`initial_level` and sigma_FX the FX vol at the FX spot, both to the\nfinal simulated observation date; rho is the quanto block's\n`fx_underlying_correlation` as given (correlation with the FX rate\nquoted as note-currency units per one unit of the underlying's\ncurrency), so a positive rho gives a negative adjustment. Absent for\na same-currency underlying."
+            "description": "Quanto drift adjustment applied, -rho x sigma_S x sigma_FX in basis\npoints per year, with sigma_S the underlying's Black vol at\n`initial_level` and sigma_FX the FX vol at the FX spot, both to the\nfinal simulated observation date; rho is the quanto block's\n`fx_underlying_correlation` as given (correlation with the FX rate\nquoted as note-currency units per one unit of the underlying's\ncurrency), so a positive rho gives a negative adjustment. Absent for\na same-currency underlying. For a local-vol underlying the\nsimulation applies -rho x sigma_loc(S_t, t) x sigma_FX(t) along each\npath; this figure at the initial level is an indication."
           }
         },
         "required": [
@@ -12515,7 +12536,7 @@
           },
           "discount_factors_with_funding": {
             "type": "array",
-            "description": "Discount factor with the funding spread at each payment date.",
+            "description": "Discount factor the cash flows are discounted with at each payment\ndate: `discounting_curve` with the funding spread, or\n`funding_curve` when given.",
             "items": {
               "type": "number"
             }

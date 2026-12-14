@@ -10,10 +10,14 @@ np = import_numpy()
 # note currency: the note pays in its own currency the performance of an
 # index quoted in another one. The index keeps its own units and is
 # simulated in the note currency's measure with the drift
-# r_local - q - rho * sigma_S * sigma_FX (QuantLib QuantoTermStructure):
-# r_local the rate of the underlying's currency (`discounting_curve`), q
-# its dividend yield, sigma_S its volatility, sigma_FX the FX volatility
-# and rho `fx_underlying_correlation`. Present iff the underlying's
+# r_local - q - rho * sigma_S * sigma_FX: r_local the rate of the
+# underlying's currency (`discounting_curve`), q its dividend yield,
+# sigma_FX the FX volatility, rho `fx_underlying_correlation` and sigma_S
+# its volatility: for a constant or term vol the Black vol (QuantLib
+# QuantoTermStructure, a deterministic drift); for a strike-dependent vol
+# the Dupire local vol at the simulated level and time, along each path
+# (the local vol itself is derived from the surface on the underlying's
+# own curves, r_local and q). Present iff the underlying's
 # currency differs from `StructuredNote.currency` (400 either way
 # otherwise: a quanto block on a same-currency underlying, or none on a
 # foreign one).

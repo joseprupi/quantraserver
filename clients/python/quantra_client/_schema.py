@@ -14,7 +14,7 @@ name or None, deprecated).
 UNIONS: {union name: {type value: member table name}}.
 """
 
-SCHEMA_HASH = 'ce017c5b0fa0d9586641908d79df9fe3034f05688c6f0ede01b295daf2aa976c'
+SCHEMA_HASH = '8adfc8004893ecb624d712eb883d4479ff47cef28b1f9367bb716a332624a050'
 
 OBJECTS = {
     'quantra.BasisSwap': (False, 0, 1, (
@@ -783,6 +783,7 @@ OBJECTS = {
         ('brownian_bridge', 12, 'Bool', None, None, False),
         ('steps_per_year', 14, 'UInt', None, None, False),
         ('local_vol_floor', 16, 'Double', None, None, False),
+        ('scrambles', 18, 'UInt', None, None, False),
     )),
     'quantra.OISHelper': (False, 0, 1, (
         ('rate', 4, 'Double', None, None, False),
@@ -1198,6 +1199,7 @@ OBJECTS = {
         ('correlation_markup', 28, 'Double', None, None, False),
         ('upside', 30, 'Obj', None, 'quantra.UpsideParticipation', False),
         ('monte_carlo', 32, 'Obj', None, 'quantra.MonteCarloSpec', False),
+        ('funding_curve', 34, 'String', None, None, False),
     )),
     'quantra.StructuredNoteDiagnosticsSpec': (False, 0, 1, (
         ('market', 4, 'Bool', None, None, False),

@@ -22,8 +22,12 @@
  * note-currency underlying or, for a quanto underlying, the
  * QuantoTermStructure of src/market/quanto_builder.h (riskFree = r_note,
  * foreign = the quanto block's `discounting_curve` = r_local), so that the
- * drift is r_local - q - rho * sigma_S * sigma_FX. rho is the quanto block's
- * `fx_underlying_correlation`, used unchanged: the correlation of the
+ * drift is r_local - q - rho * sigma_S * sigma_FX. A quanto underlying whose
+ * vol is strike-dependent is instead simulated on its own curves (r_local,
+ * q), its Dupire local vol derived on them, with the quanto term
+ * -rho * sigma_loc(t, S_t) * sigma_FX(t) read at the simulated level on every
+ * step (mc::QuantoLocalVolProcess, src/mc/basket_model.h). rho is the quanto
+ * block's `fx_underlying_correlation`, used unchanged: the correlation of the
  * underlying with the FX rate quoted as NOTE-currency units per one
  * UNDERLYING-currency unit (USD per CHF for a CHF index in a USD note); the
  * response's model echo reports the resulting drift adjustment. The FX spot
@@ -36,8 +40,8 @@
  * Discounting: every cash flow is discounted on
  * ZeroSpreadedTermStructure(discounting_curve, funding_spread_bp / 1e4) — a
  * flat continuously compounded zero spread on an Actual/365 (Fixed) time axis
- * — at its PAYMENT date (event `payment_date`, or `maturity_payment_date`
- * for the final redemption). The time axis of the simulation is
+ * — or on `funding_curve` when given, at its PAYMENT date (event
+ * `payment_date`, or `maturity_payment_date` for the final redemption). The time axis of the simulation is
  * Actual/365 (Fixed) from the valuation date (src/mc/time_grid.h).
  *
  * Grid: the observation dates of the future dated events (accrual-only

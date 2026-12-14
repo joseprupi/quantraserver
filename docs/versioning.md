@@ -28,6 +28,112 @@ first release that promises wire stability.
 
 ## Unreleased
 
+## Version 0.18.0 (December 2026) — structured notes: quanto underlyings on a surface, funding curve, scrambled Sobol
+
+Correctness fixes and additions on `/price-structured-note` (and the
+simulation check of `/validate-vol-surface`). The schema grows by three
+optional fields and one enum value; every existing request is accepted and
+every committed example prices to the bit as in 0.17.6, except where a
+request now carries something the engine used to ignore (discrete
+dividends, below).
+
+- **Quanto underlying on a strike-dependent vol: local vol in its own
+  measure.** For an underlying paid in another currency (`quanto` block)
+  whose vol is a strike x expiry grid, an `SviVolSpec` or an
+  `SsviVolSpec`, the Dupire local vol was derived on the note curve and the
+  quanto-adjusted dividend curve, i.e. on the quanto forward instead of the
+  forward the surface was built on. It is now derived on the underlying's
+  own curves (`quanto.discounting_curve` and its dividend curve). On its
+  own this moves the synthetic cases below by at most 0.17 per 1,000 of
+  notional.
+- **Quanto drift along the path.** The quanto adjustment of such an
+  underlying was deterministic, `-rho sigma_S sigma_FX` with `sigma_S` the
+  Black vol at `initial_level`. It is now `-rho sigma_loc(t, S_t)
+  sigma_FX(t)`, the local vol at the simulated level on every log-Euler
+  step (`sigma_FX(t)` the FX vol's forward vol over `[t, t + 1e-4]`; the FX
+  vol stays a term structure, no FX smile). The process runs on the
+  underlying's own curves (`r_local - q - rho sigma_loc sigma_FX -
+  sigma_loc^2 / 2`), so a `rho` Greek no longer moves it at all.
+  Constant and term vols keep the deterministic `QuantoTermStructure`
+  drift, which is exact for them, and are unchanged to the bit. The
+  `model.underlyings[].quanto_drift` echo, the `market` forwards and
+  `quanto_drift_bp` and the deterministic forward walk of `checks` still
+  read the drift at `initial_level`: an indication for a local-vol
+  underlying, documented as such.
+  Price moves (both changes together, same stream, 4096 paths, in the note
+  currency per 1,000 of notional; the standard errors are about 2.2):
+
+  | Synthetic case | `rho` | 0.17.6 | 0.18.0 | Move |
+  | --- | --- | --- | --- | --- |
+  | EUR index on a skewed grid next to a USD index (`synthetic_quanto_index_on_surface_autocall.json`) | 0.3 | 901.488329 | 901.037602 | -0.451 |
+  | same | -0.4 | 905.267218 | 905.996513 | +0.729 |
+  | same | 0 | 903.012381 | 903.012371 | -0.00001 |
+  | EUR index on the SVI slices of `synthetic_spx_2y_autocall_on_svi_quoted_strike_edges.json` | 0.3 | 973.511762 | 972.971257 | -0.541 |
+  | same | -0.4 | 982.180225 | 982.494995 | +0.315 |
+  | same | 0 | 977.135280 | 977.135284 | +0.000004 |
+
+  No committed example has a quanto underlying on a surface (the BNP and
+  Santander examples are on constant vols): none moves.
+- **`/validate-vol-surface` and quanto underlyings.** No currency rule
+  refused a foreign underlying there (the 400 belonged to the note's
+  `diagnostics.vanilla_repricing`, removed in 0.16.7); the simulation check
+  runs in the measure of `discounting_curve`. With the change above, giving
+  a quanto underlying's own currency curve validates exactly the local vol
+  the note simulates (the quanto drift term is not part of the check).
+  Documented, and locked by a test.
+- **Discrete dividends on a note: 400 instead of silence.** The note
+  simulates on the dividend curve only; a `discrete_dividends[]` entry of
+  an underlying's `EquityUnderlyingSpec` with an ex-date after the
+  valuation date was ignored. It is now a `400` naming the underlying and
+  the entry. Past ex-dates are accepted and change nothing. Requests that
+  carried future discrete dividends on a note underlying are refused
+  (none of the committed examples does).
+- **`StructuredNote.funding_curve`** (optional, new): a note-currency curve
+  the cash flows are discounted on, read by date like the other curves,
+  while the underlyings keep drifting on `discounting_curve`. It replaces
+  the flat `funding_spread_bp`, which must then be 0 or absent (`400`
+  naming both). `funding_dv01` is then a zero spread on the funding curve,
+  `rho` moves the drift only, and `market.discount_factors_with_funding`
+  reads the funding curve. Echoed as `terms.funding_curve`. Absent: as
+  before.
+- **`RandomSequence.SobolScrambled` with `MonteCarloSpec.scrambles`** (new):
+  `scrambles` independent Owen scrambles of the same JoeKuoD7 Sobol points
+  (QuantLib `Burley2020SobolBrownianBridgeRsg` with the bridge,
+  `Burley2020SobolRsg` without), each pricing `paths / scrambles` paths;
+  the price is the mean of the replicate means and the standard error their
+  standard deviation over `sqrt(scrambles)`: a randomised quasi-Monte Carlo
+  error estimate, which plain Sobol's sample statistic is not. The Greeks'
+  standard errors and the running means of `checks` are then over the
+  replicates. `scrambles` is required with the new value (`>= 2`, `paths` a
+  multiple of it, of twice it with antithetic) and must be absent with the
+  others. Replicate `r` is scrambled with `splitmix64(splitmix64(seed) + r)
+  mod 2^32`. Default (`Sobol`) unchanged. On the two-asset example
+  discounted on a 5.2 % funding curve, 4096 paths in 16 scrambles price
+  886.987 with a standard error of 1.44
+  (`synthetic_two_asset_funding_curve_scrambled_sobol.json`); on a call
+  under Black-Scholes, 8192 paths in 16 scrambles report 0.009 against an
+  actual error of 0.008, where plain Sobol's sample statistic says 0.114.
+- **Sobol dimensions.** The JoeKuoD7 table holds 1,900 dimensions (the
+  docs said 1,898; measured: the first seed-dependent dimension is the
+  1,901st). Beyond it QuantLib draws direction integers at random from
+  `seed` up to 21,200 dimensions, which it supports; `Sobol` keeps doing so
+  (existing requests above 1,900 dimensions, such as the five-year
+  synthetic note, 2 underlyings x 1,263 steps = 2,526 dimensions, are
+  unchanged). Above 21,200
+  dimensions QuantLib's generator throws, and the note reported it as a
+  surface that is not arbitrage-free (local vol) or as a server error; it
+  is now a `400` naming `monte_carlo` (`simulation` on
+  `/validate-vol-surface`) with the dimension count.
+
+Not included: an FX smile in the quanto drift; quanto drift along the path
+for constant or term vols (their deterministic drift is exact); modelling
+discrete dividends in the simulation; a funding spread term structure on
+top of `discounting_curve` (use `funding_curve`); refusing plain Sobol
+beyond its 1,900 tabulated dimensions; an independent (two-factor)
+benchmark of the quanto drift under local vol (the gate compares the
+engine with its Python reference on the same stream, and the drift with a
+closed form on a flat surface).
+
 ## Version 0.17.6 (December 2026) — market data placeholders in requests, commodity curves from Databento
 
 Tooling only. The engine, the schema, requests, responses and prices are

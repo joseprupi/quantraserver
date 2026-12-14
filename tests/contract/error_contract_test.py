@@ -1088,6 +1088,15 @@ def _ec_sn_drop_equity_currency(underlying_id):
     return f
 
 
+def _ec_sn_discrete_dividends(underlying_id, dividends):
+    def f(req):
+        for u in req["pricing"]["equity"]["equity_underlyings"]:
+            if u["id"] == underlying_id:
+                u["discrete_dividends"] = dividends
+        return req
+    return f
+
+
 def _ec_sn_greeks_on_called():
     """Every historical close above its initial level: the past observation
     calls the note; then ask for Greeks."""
@@ -2316,6 +2325,35 @@ SCENARIOS = [
     ("ec:400 structured note sobol seed 0", "structured_note", _EC_SN, 400,
      _ec_sn(lambda n: n["monte_carlo"].__setitem__("seed", 0)),
      _ec_body_contains("notes[0].monte_carlo.seed: must be > 0 with the Sobol sequence")),
+    ("ec:400 structured note scrambled sobol without scrambles", "structured_note", _EC_SN, 400,
+     _ec_sn(lambda n: n["monte_carlo"].__setitem__("sequence", "SobolScrambled")),
+     _ec_body_contains("notes[0].monte_carlo.scrambles: required with sequence "
+                       "SobolScrambled")),
+    ("ec:400 structured note scrambles with plain sobol", "structured_note", _EC_SN, 400,
+     _ec_sn(lambda n: n["monte_carlo"].__setitem__("scrambles", 8)),
+     _ec_body_contains("notes[0].monte_carlo.scrambles: must be absent unless sequence is "
+                       "SobolScrambled")),
+    ("ec:400 structured note a single scramble", "structured_note", _EC_SN, 400,
+     _ec_sn(lambda n: n["monte_carlo"].update({"sequence": "SobolScrambled", "scrambles": 1})),
+     _ec_body_contains("notes[0].monte_carlo.scrambles: must be >= 2")),
+    ("ec:400 structured note paths not split by the scrambles", "structured_note", _EC_SN, 400,
+     _ec_sn(lambda n: n["monte_carlo"].update(
+         {"sequence": "SobolScrambled", "scrambles": 3, "paths": 1000})),
+     _ec_body_contains("notes[0].monte_carlo.paths: must be a multiple of 6 (2 x scrambles")),
+    ("ec:400 structured note scrambled sobol seed 0", "structured_note", _EC_SN, 400,
+     _ec_sn(lambda n: n["monte_carlo"].update(
+         {"sequence": "SobolScrambled", "scrambles": 8, "seed": 0})),
+     _ec_body_contains("notes[0].monte_carlo.seed: must be > 0 with the SobolScrambled "
+                       "sequence")),
+    ("ec:400 structured note sobol beyond its dimensions", "structured_note", _EC_SN, 400,
+     _ec_sn(lambda n: (n["capital"].__setitem__("monitoring", "DailyClose"),
+                       n["capital"].__setitem__("knocked_in", False),
+                       n["monte_carlo"].__setitem__("steps_per_year", 3000))),
+     _ec_body_contains("notes[0].monte_carlo: the Sobol sequence would need")),
+    ("ec:400 structured note funding curve and funding spread", "structured_note", _EC_SN, 400,
+     _ec_sn_set("funding_curve", "USD_SOFR"),
+     _ec_body_contains("notes[0].funding_curve and notes[0].funding_spread_bp: give one or "
+                       "the other")),
     ("ec:400 structured note brownian bridge with pseudo-random", "structured_note", _EC_SN, 400,
      _ec_sn(lambda n: n["monte_carlo"].__setitem__("sequence", "PseudoRandom")),
      _ec_body_contains("notes[0].monte_carlo.brownian_bridge: not supported with the "
@@ -2335,6 +2373,10 @@ SCENARIOS = [
     ("ec:404 structured note unknown discounting curve", "structured_note", _EC_SN, 404,
      _ec_sn_set("discounting_curve", "USD_LIBOR"),
      _ec_body_contains("Discounting curve not found: USD_LIBOR")),
+    ("ec:404 structured note unknown funding curve", "structured_note", _EC_SN, 404,
+     _ec_sn(lambda n: (n.__setitem__("funding_spread_bp", 0.0),
+                       n.__setitem__("funding_curve", "USD_FUNDING_NOPE"))),
+     _ec_body_contains("Funding curve not found: USD_FUNDING_NOPE")),
     ("ec:404 structured note unknown correlation", "structured_note", _EC_SN, 404,
      _ec_sn_set("correlation_id", "NOPE")),
     # Required strings and tables of the fbs: the JSON parser rejects the
@@ -2394,6 +2436,14 @@ SCENARIOS = [
      _ec_sn_surface_vol("CHFUSD_VOL"),
      _ec_body_contains("notes[0].underlyings[0].quanto.fx_volatility_id 'CHFUSD_VOL' must be a "
                        "Constant or term (AtmMatrix2D) BlackVolSpec")),
+    ("ec:400 structured note discrete dividend after the valuation date", "structured_note",
+     _EC_SN, 400,
+     _ec_sn_discrete_dividends("SPX", [{"ex_date": "2026-09-15", "amount": 18.0},
+                                       {"ex_date": "2026-12-15", "amount": 18.0}]),
+     _ec_body_contains("notes[0].underlyings[1].underlying_id 'SPX': "
+                       "pricing.equity.equity_underlyings[].discrete_dividends[1] (ex_date "
+                       "2026-12-15) is after the valuation date; the structured note pricer "
+                       "does not model discrete cash dividends")),
     ("ec:400 structured note underlying spec without currency", "structured_note", _EC_SN, 400,
      _ec_sn_drop_equity_currency("SPX"),
      _ec_body_contains("notes[0].underlyings[1].underlying_id 'SPX': "

@@ -19,9 +19,15 @@ MonteCarloData decodeMonteCarloSpec(const quantra::MonteCarloSpec* m, const std:
     }
     mc.paths = m->paths().value();
     mc.seed = static_cast<unsigned long>(m->seed());
-    mc.sequence = m->sequence() == quantra::enums::RandomSequence_PseudoRandom
-                      ? RandomSequenceKind::PseudoRandom
-                      : RandomSequenceKind::Sobol;
+    switch (m->sequence()) {
+        case quantra::enums::RandomSequence_PseudoRandom:
+            mc.sequence = RandomSequenceKind::PseudoRandom;
+            break;
+        case quantra::enums::RandomSequence_SobolScrambled:
+            mc.sequence = RandomSequenceKind::SobolScrambled;
+            break;
+        default: mc.sequence = RandomSequenceKind::Sobol; break;
+    }
     mc.antithetic = m->antithetic();
     mc.brownianBridge = m->brownian_bridge();
     if (mc.paths == 0) {
@@ -34,11 +40,40 @@ MonteCarloData decodeMonteCarloSpec(const quantra::MonteCarloSpec* m, const std:
             "two paths), got " +
             std::to_string(mc.paths));
     }
-    if (mc.sequence == RandomSequenceKind::Sobol && mc.seed == 0) {
+    if (mc.sequence != RandomSequenceKind::PseudoRandom && mc.seed == 0) {
         QUANTRA_INVALID_ARGUMENT(
-            mp + ".seed: must be > 0 with the Sobol sequence (QuantLib treats seed 0 as "
-                 "clock-based for the direction integers beyond its table, which would make "
-                 "the price irreproducible)");
+            mp + ".seed: must be > 0 with the " +
+            (mc.sequence == RandomSequenceKind::Sobol ? "Sobol" : "SobolScrambled") +
+            " sequence (QuantLib treats seed 0 as clock-based for the direction integers "
+            "beyond its table, which would make the price irreproducible)");
+    }
+    if (m->scrambles().has_value()) {
+        if (mc.sequence != RandomSequenceKind::SobolScrambled) {
+            QUANTRA_INVALID_ARGUMENT(
+                mp + ".scrambles: must be absent unless sequence is SobolScrambled");
+        }
+        mc.scrambles = m->scrambles().value();
+    }
+    if (mc.sequence == RandomSequenceKind::SobolScrambled) {
+        if (!mc.scrambles) {
+            QUANTRA_INVALID_ARGUMENT(
+                mp + ".scrambles: required with sequence SobolScrambled (the number of "
+                     "independent scrambles the standard error is estimated from; 8 to 32 is "
+                     "usual)");
+        }
+        if (*mc.scrambles < 2) {
+            QUANTRA_INVALID_ARGUMENT(
+                mp + ".scrambles: must be >= 2 (a standard error needs two replicates), got " +
+                std::to_string(*mc.scrambles));
+        }
+        const unsigned int unit = mc.antithetic ? 2u * *mc.scrambles : *mc.scrambles;
+        if (mc.paths % unit != 0) {
+            QUANTRA_INVALID_ARGUMENT(
+                mp + ".paths: must be a multiple of " + std::to_string(unit) +
+                (mc.antithetic ? " (2 x scrambles: every scramble prices whole antithetic pairs)"
+                               : " (scrambles: every scramble prices the same number of paths)") +
+                " with sequence SobolScrambled, got " + std::to_string(mc.paths));
+        }
     }
     if (mc.sequence == RandomSequenceKind::PseudoRandom && mc.brownianBridge) {
         QUANTRA_INVALID_ARGUMENT(
@@ -150,6 +185,8 @@ quantra::enums::CapitalBarrierMonitoring fromMonitoring(CapitalBarrierMonitoring
 }
 
 quantra::enums::RandomSequence fromSequence(RandomSequenceKind s) {
+    if (s == RandomSequenceKind::SobolScrambled)
+        return quantra::enums::RandomSequence_SobolScrambled;
     return s == RandomSequenceKind::Sobol ? quantra::enums::RandomSequence_Sobol
                                           : quantra::enums::RandomSequence_PseudoRandom;
 }
@@ -390,6 +427,18 @@ StructuredNoteTrade decodeNote(const quantra::StructuredNote* n, std::size_t i) 
     }
     t.discountingCurveId = requireString(n->discounting_curve(), p + ".discounting_curve");
     t.fundingSpreadBp = requireFinite(n->funding_spread_bp(), p + ".funding_spread_bp");
+    if (n->funding_curve() && !n->funding_curve()->str().empty()) {
+        t.fundingCurveId = n->funding_curve()->str();
+        if (t.fundingSpreadBp != 0.0) {
+            QUANTRA_INVALID_ARGUMENT(
+                p + ".funding_curve and " + p +
+                ".funding_spread_bp: give one or the other (the funding curve discounts the "
+                "cash flows in place of discounting_curve plus the flat spread), got funding "
+                "curve '" +
+                t.fundingCurveId + "' and a spread of " + std::to_string(t.fundingSpreadBp) +
+                " bp");
+        }
+    }
     if (n->correlation_id() && !n->correlation_id()->str().empty()) {
         t.correlationId = n->correlation_id()->str();
     }
@@ -509,6 +558,8 @@ flatbuffers::Offset<quantra::StructuredNoteTermsEcho> serializeTerms(
     auto disc = b.CreateString(t.discountingCurveId);
     flatbuffers::Offset<flatbuffers::String> corr;
     if (!t.correlationId.empty()) corr = b.CreateString(t.correlationId);
+    flatbuffers::Offset<flatbuffers::String> funding;
+    if (!t.fundingCurveId.empty()) funding = b.CreateString(t.fundingCurveId);
     quantra::StructuredNoteTermsEchoBuilder tb(b);
     tb.add_trade_id(tradeId);
     tb.add_currency(ccy);
@@ -535,6 +586,8 @@ flatbuffers::Offset<quantra::StructuredNoteTermsEcho> serializeTerms(
     tb.add_brownian_bridge(t.brownianBridge);
     if (t.stepsPerYear) tb.add_steps_per_year(*t.stepsPerYear);
     if (t.localVolFloor) tb.add_local_vol_floor(*t.localVolFloor);
+    if (!t.fundingCurveId.empty()) tb.add_funding_curve(funding);
+    if (t.scrambles) tb.add_scrambles(*t.scrambles);
     return tb.Finish();
 }
 

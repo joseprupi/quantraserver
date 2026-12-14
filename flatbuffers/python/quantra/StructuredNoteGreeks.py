@@ -114,7 +114,8 @@ class StructuredNoteGreeks(object):
 
     # NPV change per +1bp of funding spread: the spread shifted by
     # +`funding_bump_bp` on the discounting only (the processes drift on
-    # the plain curve), (V(s + bump) - V0) / funding_bump_bp.
+    # the plain curve), (V(s + bump) - V0) / funding_bump_bp. With a
+    # `funding_curve`, a zero spread of +`funding_bump_bp` on that curve.
     # StructuredNoteGreeks
     def FundingDv01(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
@@ -136,7 +137,8 @@ class StructuredNoteGreeks(object):
     # - rho sigma_S sigma_FX and does not move, its quanto curve is
     # rebuilt on the shifted note curve) and to the discounting of every
     # cash flow, the funding spread staying on top; (V(r + bump) - V0) /
-    # rate_bump_bp.
+    # rate_bump_bp. With a `funding_curve` the discounting stays on that
+    # curve and only the drift moves.
     # StructuredNoteGreeks
     def Rho(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(18))

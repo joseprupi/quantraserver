@@ -141,6 +141,16 @@ double basketPerformance(BasketPerformanceRule rule, const std::vector<double>& 
 // Market resolution
 // ---------------------------------------------------------------------------
 
+mc::PathEngineConfig::Sequence ToPathEngineSequence(RandomSequenceKind s) {
+    switch (s) {
+        case RandomSequenceKind::Sobol: return mc::PathEngineConfig::Sequence::Sobol;
+        case RandomSequenceKind::PseudoRandom: return mc::PathEngineConfig::Sequence::PseudoRandom;
+        case RandomSequenceKind::SobolScrambled:
+            return mc::PathEngineConfig::Sequence::SobolScrambled;
+    }
+    return mc::PathEngineConfig::Sequence::Sobol;
+}
+
 struct ResolvedUnderlying {
     std::string currency;
     Handle<QuantLib::Quote> spot;
@@ -284,6 +294,22 @@ std::vector<ResolvedUnderlying> resolveUnderlyings(
                 path + ".underlying_id '" + u.underlyingId +
                 "': pricing.equity.equity_underlyings[].currency is required for a structured "
                 "note underlying (it decides whether the underlying is quanto)");
+        }
+        // Discrete cash dividends are read by the equity option pricer only;
+        // the note simulates on the dividend curve alone, so one still ahead
+        // would be ignored without a word: refuse it. An ex-date on or before
+        // the valuation date no longer moves any forward.
+        const auto& exDates = eqIt->second.discreteDividendDates;
+        for (std::size_t j = 0; j < exDates.size(); ++j) {
+            if (exDates[j] > asOf) {
+                QUANTRA_INVALID_ARGUMENT(
+                    path + ".underlying_id '" + u.underlyingId +
+                    "': pricing.equity.equity_underlyings[].discrete_dividends[" +
+                    std::to_string(j) + "] (ex_date " + DateToIso(exDates[j]) +
+                    ") is after the valuation date; the structured note pricer does not model "
+                    "discrete cash dividends and would ignore it: give the dividends through "
+                    "the dividend_yield_curve and leave discrete_dividends out");
+            }
         }
         r.spot = eqIt->second.spot;
         r.plainDividend = onAxis(eqIt->second.dividend);
@@ -475,6 +501,8 @@ NoteTermsEcho echoTerms(
     e.brownianBridge = t.monteCarlo.brownianBridge;
     e.stepsPerYear = t.monteCarlo.stepsPerYear;
     e.localVolFloor = t.monteCarlo.localVolFloor;
+    e.fundingCurveId = t.fundingCurveId;
+    e.scrambles = t.monteCarlo.scrambles;
     return e;
 }
 
@@ -601,8 +629,16 @@ NoteResultRow priceNote(
     };
     const Handle<QuantLib::YieldTermStructure> noteCurve =
         onAxis(findCurve(reg, trade.discountingCurveId, "Discounting curve"));
+    // The curve the cash flows are discounted on: `funding_curve` when
+    // given (the mapper refuses it next to a non-zero spread), else the note
+    // curve plus the flat funding spread. The drift stays on the note curve.
+    const std::optional<Handle<QuantLib::YieldTermStructure>> fundingCurve =
+        trade.fundingCurveId.empty() ? std::nullopt
+                                     : std::optional<Handle<QuantLib::YieldTermStructure>>(onAxis(
+                                           findCurve(reg, trade.fundingCurveId, "Funding curve")));
     const std::shared_ptr<QuantLib::YieldTermStructure> spreaded =
-        spreadedCurve(noteCurve, trade.fundingSpreadBp * kBasisPoint);
+        fundingCurve ? fundingCurve->currentLink()
+                     : spreadedCurve(noteCurve, trade.fundingSpreadBp * kBasisPoint);
     auto dfOn = [&](const std::shared_ptr<QuantLib::YieldTermStructure>& curve, const Date& d) {
         return d <= asOf ? 1.0 : curve->discount(d, true);
     };
@@ -802,6 +838,16 @@ NoteResultRow priceNote(
     std::optional<Size> steps;
     if (trade.monteCarlo.stepsPerYear) steps = static_cast<Size>(*trade.monteCarlo.stepsPerYear);
     const mc::SimulationGrid grid = mc::BuildSimulationGrid(asOf, mandatory, steps);
+    if (trade.monteCarlo.sequence != RandomSequenceKind::PseudoRandom &&
+        (grid.size() - 1) * nU > mc::kMaxSobolDimension) {
+        QUANTRA_INVALID_ARGUMENT(
+            trade.path + ".monte_carlo: the Sobol sequence would need " +
+            std::to_string((grid.size() - 1) * nU) + " dimensions (" + std::to_string(nU) +
+            " underlyings x " + std::to_string(grid.size() - 1) +
+            " time steps); QuantLib's Sobol generators support at most " +
+            std::to_string(mc::kMaxSobolDimension) +
+            ": lower steps_per_year or use the PseudoRandom sequence");
+    }
     for (auto& fe : future) {
         if (!fe.accrualOnly)
             fe.gridIndex = grid.indexOf(trade.events[fe.eventIndex].observationDate);
@@ -811,15 +857,31 @@ NoteResultRow priceNote(
     // process array built below (price, correlation limits, the
     // bumped runs whose inputs did not move) shares it.
     mc::LocalVolCache localVols;
+    // The simulated asset of underlying k on a given spot, vol, (quanto)
+    // dividend curve and note curve. A quanto underlying simulated as local
+    // vol runs on its OWN curves (the local vol is derived in its own
+    // measure, where the surface lives) with the quanto term read at the
+    // simulated level (mc::QuantoLocalVolProcess); every other one on the
+    // note curve with its dividend or deterministic quanto curve.
+    auto makeAsset = [&](std::size_t k, const Handle<QuantLib::Quote>& spot,
+                         const Handle<QuantLib::BlackVolTermStructure>& vol,
+                         const Handle<QuantLib::YieldTermStructure>& dividend,
+                         const Handle<QuantLib::YieldTermStructure>& riskFree) {
+        const bool quantoLocalVol = trade.underlyings[k].quanto && !und[k].exactStep;
+        mc::BasketAsset a = mc::MakeBasketAsset(
+            trade.underlyings[k].underlyingId, spot,
+            quantoLocalVol ? und[k].plainDividend : dividend,
+            quantoLocalVol ? und[k].localCurve : riskFree, vol);
+        if (und[k].volEntry) applyLocalVolSettings(*und[k].volEntry, a);
+        if (!und[k].exactStep) a.localVolFloor = trade.monteCarlo.localVolFloor;
+        if (quantoLocalVol)
+            a.quantoDrift = mc::QuantoDriftSpec{und[k].fxVol, und[k].fxSpot, und[k].rho};
+        localVols.attach(a);
+        return a;
+    };
     std::vector<mc::BasketAsset> assets;
     for (std::size_t k = 0; k < nU; ++k) {
-        assets.push_back(
-            mc::MakeBasketAsset(
-                trade.underlyings[k].underlyingId, und[k].spot, und[k].dividend, noteCurve,
-                und[k].vol));
-        if (und[k].volEntry) applyLocalVolSettings(*und[k].volEntry, assets.back());
-        if (!und[k].exactStep) assets.back().localVolFloor = trade.monteCarlo.localVolFloor;
-        localVols.attach(assets.back());
+        assets.push_back(makeAsset(k, und[k].spot, und[k].vol, und[k].dividend, noteCurve));
     }
     auto processes = mc::BasketModel::build(assets, correlation);
 
@@ -955,9 +1017,8 @@ NoteResultRow priceNote(
     mc::PathEngineConfig cfg;
     cfg.paths = trade.monteCarlo.paths;
     cfg.seed = trade.monteCarlo.seed;
-    cfg.sequence = trade.monteCarlo.sequence == RandomSequenceKind::Sobol
-                       ? mc::PathEngineConfig::Sequence::Sobol
-                       : mc::PathEngineConfig::Sequence::PseudoRandom;
+    cfg.sequence = ToPathEngineSequence(trade.monteCarlo.sequence);
+    cfg.scrambles = trade.monteCarlo.scrambles.value_or(0);
     cfg.antithetic = trade.monteCarlo.antithetic;
     cfg.brownianBridge = trade.monteCarlo.brownianBridge;
     // Every run (base, Greeks bumps, diagnostics) stops inside its sample loop
@@ -1291,13 +1352,26 @@ NoteResultRow priceNote(
         const bool antithetic = cfg.antithetic;
         // Per-sample value of a run (fraction of the notional): the antithetic
         // pair averaged as the path engine does, plus the run's known PV.
+        // With SobolScrambled one value per replicate, the mean of its
+        // samples: the differences and their standard errors are then over
+        // independent replicates, as the price's.
+        const std::size_t replicates = sim.replicates;
         auto sampleValues = [&](const std::vector<double>& totals, const Discounting& disc) {
             std::vector<double> v(samples);
             for (std::size_t s = 0; s < samples; ++s) {
                 v[s] = (antithetic ? 0.5 * (totals[2 * s] + totals[2 * s + 1]) : totals[s]) +
                        disc.knownNpv;
             }
-            return v;
+            if (replicates == 1) return v;
+            const std::size_t perReplicate = samples / replicates;
+            std::vector<double> out(replicates);
+            for (std::size_t r = 0; r < replicates; ++r) {
+                double total = 0.0;
+                for (std::size_t s = r * perReplicate; s < (r + 1) * perReplicate; ++s)
+                    total += v[s];
+                out[r] = total / static_cast<double>(perReplicate);
+            }
+            return out;
         };
         const std::vector<double> baseValues = sampleValues(baseTotals, base);
         // One bumped run: the assets rebuilt with the given spot factor on
@@ -1327,22 +1401,18 @@ NoteResultRow priceNote(
                         und[k].plainDividend, und[k].localCurve, riskFree, vol, und[k].fxVol,
                         und[k].fxSpot, und[k].rho, initial[k]);
                 }
-                bumped.push_back(
-                    mc::MakeBasketAsset(
-                        trade.underlyings[k].underlyingId, spot, dividend, riskFree, vol));
-                if (und[k].volEntry) applyLocalVolSettings(*und[k].volEntry, bumped.back());
-                if (!und[k].exactStep) bumped.back().localVolFloor = trade.monteCarlo.localVolFloor;
-                localVols.attach(bumped.back());
+                bumped.push_back(makeAsset(k, spot, vol, dividend, riskFree));
             }
             std::vector<double> totals(static_cast<std::size_t>(cfg.paths), 0.0);
             runPaths(mc::BasketModel::build(bumped, matrix), disc, nullptr, &totals);
             clock.mark(stage);
             return sampleValues(totals, disc);
         };
+        const std::size_t units = baseValues.size();
         auto difference = [&](const std::vector<double>& a, const std::vector<double>& b,
                               double scale) {
-            std::vector<double> d(samples);
-            for (std::size_t s = 0; s < samples; ++s)
+            std::vector<double> d(units);
+            for (std::size_t s = 0; s < units; ++s)
                 d[s] = (a[s] - b[s]) * scale;
             return differenceStatistics(d, N);
         };
@@ -1359,8 +1429,8 @@ NoteResultRow priceNote(
             ug.delta = difference(up, down, 0.01 / (2.0 * g.spotBump));
             {
                 const double scale = (0.01 / g.spotBump) * (0.01 / g.spotBump);
-                std::vector<double> d(samples);
-                for (std::size_t s = 0; s < samples; ++s)
+                std::vector<double> d(units);
+                for (std::size_t s = 0; s < units; ++s)
                     d[s] = (up[s] - 2.0 * baseValues[s] + down[s]) * scale;
                 ug.gamma = differenceStatistics(d, N);
             }
@@ -1383,7 +1453,10 @@ NoteResultRow priceNote(
         }
         {
             const Discounting funded = discountingOn(
-                spreadedCurve(noteCurve, (trade.fundingSpreadBp + g.fundingBumpBp) * kBasisPoint));
+                fundingCurve
+                    ? spreadedCurve(*fundingCurve, g.fundingBumpBp * kBasisPoint)
+                    : spreadedCurve(
+                          noteCurve, (trade.fundingSpreadBp + g.fundingBumpBp) * kBasisPoint));
             const std::vector<double> fundUp = bumpedRun(
                 "greek_funding", kNone, 1.0, kNone, noteCurve, false, correlation, funded);
             out.fundingDv01 = difference(fundUp, baseValues, 1.0 / g.fundingBumpBp);
@@ -1391,8 +1464,12 @@ NoteResultRow priceNote(
         {
             const Handle<QuantLib::YieldTermStructure> shiftedNote(
                 spreadedCurve(noteCurve, g.rateBumpBp * kBasisPoint));
+            // With a funding curve the discounting does not move with the
+            // note curve: only the drift does.
             const Discounting shifted =
-                discountingOn(spreadedCurve(shiftedNote, trade.fundingSpreadBp * kBasisPoint));
+                fundingCurve ? base
+                             : discountingOn(
+                                   spreadedCurve(shiftedNote, trade.fundingSpreadBp * kBasisPoint));
             const std::vector<double> rateUp =
                 bumpedRun("greek_rate", kNone, 1.0, kNone, shiftedNote, true, correlation, shifted);
             out.rho = difference(rateUp, baseValues, 1.0 / g.rateBumpBp);

@@ -59,7 +59,7 @@ info:
     \ a fixed rate bond\ncurl -X POST http://localhost:8080/price-fixed-rate-bond\
     \ \\\n  -H \"Content-Type: application/json\" \\\n  -d @examples/data/bonds/fixed_rate_bond_request.json\n\
     ```\n"
-  version: 0.17.6
+  version: 0.18.0
   contact:
     name: Quantra API Support
     url: https://github.com/joseprupi/quantraserver
@@ -2196,6 +2196,7 @@ components:
       enum:
       - Sobol
       - PseudoRandom
+      - SobolScrambled
     quantra_enums_StructuredNoteStatus:
       type: string
       enum:
@@ -10170,13 +10171,21 @@ components:
 
         simulated in the note currency''s measure with the drift
 
-        r_local - q - rho * sigma_S * sigma_FX (QuantLib QuantoTermStructure):
+        r_local - q - rho * sigma_S * sigma_FX: r_local the rate of the
 
-        r_local the rate of the underlying''s currency (`discounting_curve`), q
+        underlying''s currency (`discounting_curve`), q its dividend yield,
 
-        its dividend yield, sigma_S its volatility, sigma_FX the FX volatility
+        sigma_FX the FX volatility, rho `fx_underlying_correlation` and sigma_S
 
-        and rho `fx_underlying_correlation`. Present iff the underlying''s
+        its volatility: for a constant or term vol the Black vol (QuantLib
+
+        QuantoTermStructure, a deterministic drift); for a strike-dependent vol
+
+        the Dupire local vol at the simulated level and time, along each path
+
+        (the local vol itself is derived from the surface on the underlying''s
+
+        own curves, r_local and q). Present iff the underlying''s
 
         currency differs from `StructuredNote.currency` (400 either way
 
@@ -10564,12 +10573,27 @@ components:
           type: integer
           description: 'Number of simulated paths (antithetic pairs count as two paths).
 
-            Presence-required and > 0; a power of two is recommended with Sobol.'
+            Presence-required and > 0; a power of two is recommended with Sobol.
+
+            With SobolScrambled a multiple of `scrambles` (of 2 x `scrambles`
+
+            with antithetic).'
           minimum: 0
           maximum: 4294967295
         seed:
           type: integer
-          description: Seed of the random sequence (Sobol scrambling / Mersenne Twister).
+          description: 'Seed of the random sequence: the Mersenne Twister''s seed;
+            for Sobol
+
+            and SobolScrambled the seed of the direction integers QuantLib draws
+
+            beyond its table of 1,900 dimensions (the stream does not depend on
+
+            it below that) and, for SobolScrambled, the root of the scramble
+
+            seeds (replicate r is scrambled with splitmix64(splitmix64(seed) +
+
+            r) mod 2^32). Must be > 0 with Sobol and SobolScrambled.'
           minimum: 0
           maximum: 18446744073709551615
         sequence:
@@ -10629,6 +10653,21 @@ components:
             were floored and the refusals floored. A floored fraction above about
 
             1e-3 means the surface is not usable for the note: recalibrate it.'
+        scrambles:
+          type: integer
+          description: 'Number of independent scrambles (replicates) of a SobolScrambled
+
+            run. Required (400) with `sequence` SobolScrambled, at least 2 (8 to
+
+            32 is usual), and `paths` must split evenly into them (into pairs
+
+            with antithetic); must be absent with any other sequence. The
+
+            reported standard error is the standard deviation of the replicate
+
+            means over sqrt(scrambles).'
+          minimum: 0
+          maximum: 4294967295
       additionalProperties: false
     quantra_StructuredNote:
       type: object
@@ -10646,7 +10685,9 @@ components:
 
         Black-Scholes (or local-vol) dynamics with quanto drift adjustments,
 
-        discounted on `discounting_curve` plus `funding_spread_bp`.'
+        discounted on `discounting_curve` plus `funding_spread_bp`, or on
+
+        `funding_curve` when given.'
       properties:
         trade_id:
           type: string
@@ -10695,16 +10736,22 @@ components:
             `observation_date`. Required.'
         discounting_curve:
           type: string
-          description: 'Id of the note-currency discount curve in pricing.rates.curves
+          description: 'Id of the note-currency risk-free (OIS) curve in pricing.rates.curves:
 
-            (OIS or funding curve). Required.'
+            the drift of every note-currency underlying, and the curve the cash
+
+            flows are discounted on (plus `funding_spread_bp`) when
+
+            `funding_curve` is absent. Required.'
         funding_spread_bp:
           type: number
           description: 'Issuer funding spread in basis points added to `discounting_curve`
 
             as a flat zero spread (QuantLib ZeroSpreadedTermStructure) for
 
-            discounting every cash flow. 0 = discount on the curve as is.'
+            discounting every cash flow. 0 = discount on the curve as is. Must
+
+            be 0 (or absent) when `funding_curve` is given (400 naming both).'
         correlation_id:
           type: string
           description: 'Id of the `CorrelationMatrixSpec` in pricing.correlations.matrices;
@@ -10740,6 +10787,21 @@ components:
           $ref: '#/components/schemas/quantra_UpsideParticipation'
         monte_carlo:
           $ref: '#/components/schemas/quantra_MonteCarloSpec'
+        funding_curve:
+          type: string
+          description: 'Optional id of the issuer''s funding curve in pricing.rates.curves
+
+            (note currency): every cash flow is discounted on it, read by date
+
+            as the other curves, while the underlyings keep drifting on
+
+            `discounting_curve`. A term structure of funding in place of the
+
+            flat `funding_spread_bp`, which must then be 0 or absent (400 naming
+
+            both). Absent = discounting on `discounting_curve` plus
+
+            `funding_spread_bp`.'
       required:
       - trade_id
       - currency
@@ -11896,6 +11958,20 @@ components:
         local_vol_floor:
           type: number
           description: The request's `monte_carlo.local_vol_floor`; absent when none.
+        funding_curve:
+          type: string
+          description: 'The request''s `funding_curve`; absent when none (discounting
+            on
+
+            `discounting_curve` plus `funding_spread_bp`).'
+        scrambles:
+          type: integer
+          description: 'The request''s `monte_carlo.scrambles` (SobolScrambled); absent
+            with
+
+            any other sequence.'
+          minimum: 0
+          maximum: 4294967295
       required:
       - trade_id
       - currency
@@ -12019,11 +12095,20 @@ components:
             derived from a surface.'
         quanto_drift:
           type: number
-          description: 'Quanto drift adjustment -rho * sigma_S * sigma_FX applied
+          description: 'Quanto drift adjustment -rho * sigma_S * sigma_FX (annualised,
+            in
 
-            (annualised, in rate units, at the first observation); absent for a
+            rate units, at the first observation, sigma_S the Black vol at
 
-            same-currency underlying.'
+            `initial_level`); absent for a same-currency underlying. For a
+
+            constant or term vol it is the adjustment applied; for a local-vol
+
+            underlying the simulation applies -rho * sigma_loc(S_t, t) *
+
+            sigma_FX(t) along each path and this is that drift read at the
+
+            initial level, an indication.'
         local_vol_floor:
           type: number
           description: 'With `monte_carlo.local_vol_floor` and a local-vol underlying:
@@ -12250,7 +12335,9 @@ components:
 
             +`funding_bump_bp` on the discounting only (the processes drift on
 
-            the plain curve), (V(s + bump) - V0) / funding_bump_bp.'
+            the plain curve), (V(s + bump) - V0) / funding_bump_bp. With a
+
+            `funding_curve`, a zero spread of +`funding_bump_bp` on that curve.'
         funding_dv01_standard_error:
           type: number
         rho:
@@ -12270,7 +12357,9 @@ components:
 
             cash flow, the funding spread staying on top; (V(r + bump) - V0) /
 
-            rate_bump_bp.'
+            rate_bump_bp. With a `funding_curve` the discounting stays on that
+
+            curve and only the drift moves.'
         rho_standard_error:
           type: number
         spot_bump:
@@ -12305,15 +12394,21 @@ components:
           description: 'Forward level at each observation date: spot x D_div(t) /
             D_note(t)
 
-            with D_div the process''s dividend curve (the QuantoTermStructure for
+            with D_div the dividend curve (for a quanto underlying the
 
-            a quanto underlying, so the quanto drift is included) and D_note the
+            QuantoTermStructure with sigma_S at `initial_level`, so the quanto
 
-            note''s discounting curve without the funding spread, both at the
+            drift is included: the drift the simulation applies for a constant
 
-            Actual/365 (Fixed) time t of the simulation grid. This is the level
+            or term vol, an indication for a local-vol underlying, whose quanto
 
-            the deterministic forward walk of `checks` uses.'
+            drift follows the path) and D_note the note''s discounting curve
+
+            without the funding spread, both at the Actual/365 (Fixed) time t of
+
+            the simulation grid. This is the level the deterministic forward
+
+            walk of `checks` uses.'
           items:
             type: number
         implied_dividend_yields:
@@ -12376,7 +12471,11 @@ components:
 
             currency), so a positive rho gives a negative adjustment. Absent for
 
-            a same-currency underlying.'
+            a same-currency underlying. For a local-vol underlying the
+
+            simulation applies -rho x sigma_loc(S_t, t) x sigma_FX(t) along each
+
+            path; this figure at the initial level is an indication.'
       required:
       - underlying_id
       additionalProperties: false
@@ -12409,7 +12508,12 @@ components:
             type: number
         discount_factors_with_funding:
           type: array
-          description: Discount factor with the funding spread at each payment date.
+          description: 'Discount factor the cash flows are discounted with at each
+            payment
+
+            date: `discounting_curve` with the funding spread, or
+
+            `funding_curve` when given.'
           items:
             type: number
         correlation_labels:

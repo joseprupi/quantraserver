@@ -122,7 +122,9 @@ class StructuredNoteMarketDiagnostics(object):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
         return o == 0
 
-    # Discount factor with the funding spread at each payment date.
+    # Discount factor the cash flows are discounted with at each payment
+    # date: `discounting_curve` with the funding spread, or
+    # `funding_curve` when given.
     # StructuredNoteMarketDiagnostics
     def DiscountFactorsWithFunding(self, j):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))

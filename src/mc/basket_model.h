@@ -16,13 +16,23 @@
  * (ql/processes/blackscholesprocess.hpp). The drift of the asset in the
  * simulation measure is riskFree - dividend, so:
  *
- *   * `riskFree` MUST be the discounting curve of the payoff currency (the
- *     note curve). Every asset of a basket is simulated in that one measure.
- *   * a plain (payoff-currency) asset passes its own dividend curve;
+ *   * a plain (payoff-currency) asset passes the discounting curve of the
+ *     payoff currency (the note curve) as `riskFree` and its own dividend
+ *     curve;
  *   * a quanto asset (simulated in its own currency, paid in the note
- *     currency) passes the curve from `buildQuantoDividendCurve`
- *     (src/market/quanto_builder.h) as `dividend` and the SAME note curve as
- *     `riskFree`, so that the drift is r_local - q - rho * sigma_S * sigma_FX.
+ *     currency) with a strike-independent vol passes the curve from
+ *     `buildQuantoDividendCurve` (src/market/quanto_builder.h) as `dividend`
+ *     and the SAME note curve as `riskFree`, so that the drift is
+ *     r_local - q - rho * sigma_S * sigma_FX with the Black vols (a
+ *     deterministic drift, exact lognormal steps);
+ *   * a quanto asset with a strike-dependent vol passes its OWN curves,
+ *     the rate curve of its currency as `riskFree` and its dividend curve,
+ *     and `quantoDrift`: the Dupire local vol is then derived in the
+ *     underlying's own measure, where the surface lives, and the process
+ *     (QuantoLocalVolProcess) drifts at
+ *     r_local - q - rho * sigma_loc(t, S_t) * sigma_FX(t) - sigma_loc^2 / 2
+ *     in log space, the quanto term read at the simulated level along each
+ *     path. Every asset is simulated in the note currency's measure.
  *
  * `exactStepCapable` records whether QuantLib evolves the asset with the exact
  * lognormal step between two grid points (the vol is a BlackConstantVol or a
@@ -153,6 +163,7 @@
 
 #include <ql/handle.hpp>
 #include <ql/math/matrix.hpp>
+#include <ql/processes/blackscholesprocess.hpp>
 #include <ql/processes/stochasticprocessarray.hpp>
 #include <ql/quote.hpp>
 #include <ql/termstructures/volatility/equityfx/blackvoltermstructure.hpp>
@@ -188,16 +199,26 @@ struct LocalVolStrikeBand {
     QuantLib::Real maxStrike = 0.0;
 };
 
+/// The quanto drift term of a local-vol asset: -rho * sigma_loc(t, S) *
+/// sigma_FX(t), sigma_FX(t) the instantaneous vol of `fxVol` (its forward
+/// vol over [t, t + 1e-4], read at `fxLevel`).
+struct QuantoDriftSpec {
+    QuantLib::Handle<QuantLib::BlackVolTermStructure> fxVol;
+    QuantLib::Real fxLevel = 0.0;
+    QuantLib::Real rho = 0.0;
+};
+
 /// One simulated asset. All handles must be linked.
 struct BasketAsset {
     /// Caller's label (underlying id); must be unique within a basket. Used
     /// in error messages only.
     std::string id;
     QuantLib::Handle<QuantLib::Quote> spot;
-    /// Dividend-yield curve, or the quanto-adjusted curve for a quanto asset.
+    /// Dividend-yield curve, or the quanto-adjusted curve for a quanto
+    /// asset with a strike-independent vol (see the file comment).
     QuantLib::Handle<QuantLib::YieldTermStructure> dividend;
-    /// The discounting / payoff-currency curve (the same handle for every
-    /// asset of a basket).
+    /// The discounting / payoff-currency curve, or the asset's own rate
+    /// curve for a quanto local-vol asset (see the file comment).
     QuantLib::Handle<QuantLib::YieldTermStructure> riskFree;
     QuantLib::Handle<QuantLib::BlackVolTermStructure> vol;
     /// True iff `vol` is strike-independent (BlackConstantVol or
@@ -231,6 +252,48 @@ struct BasketAsset {
     /// instead of an error (EdgeClampedLocalVol, counted). Empty = QuantLib's
     /// LocalVolSurface as is (refusals propagate). LocalVolCache applies it.
     std::optional<QuantLib::Real> localVolFloor;
+    /// Quanto local-vol asset: the path-dependent quanto drift term (the
+    /// process is a QuantoLocalVolProcess on `riskFree` / `dividend` = the
+    /// asset's own curves). Must be empty for an exact-step asset
+    /// (QUANTRA_ERROR: caller wiring bug).
+    std::optional<QuantoDriftSpec> quantoDrift;
+};
+
+/**
+ * A GeneralizedBlackScholesProcess on a local vol whose drift carries the
+ * quanto term at the simulated level:
+ *
+ *   drift(t, x) = r(t) - q(t) - rho * sigma_loc(t, x) * sigma_FX(t)
+ *                 - sigma_loc(t, x)^2 / 2
+ *
+ * r and q the continuous forward rates of the process's own curves over
+ * [t, t + 1e-4] (as GeneralizedBlackScholesProcess::drift reads them),
+ * sigma_loc the process's diffusion (its local vol, read once) and
+ * sigma_FX(t) = sqrt(fxVol.blackForwardVariance(t, t + 1e-4, fxLevel) /
+ * 1e-4). Everything else (diffusion, the log-Euler evolve) is QuantLib's
+ * own: evolve takes the drift through the Euler discretisation's call to
+ * drift(t, x). With rho = 0 the process is its base class.
+ */
+class QuantoLocalVolProcess : public QuantLib::GeneralizedBlackScholesProcess {
+public:
+    /// Time span of the forward reads (GeneralizedBlackScholesProcess::drift's).
+    static constexpr double kForwardSpan = 1.0e-4;
+
+    QuantoLocalVolProcess(
+        const QuantLib::Handle<QuantLib::Quote>& x0,
+        const QuantLib::Handle<QuantLib::YieldTermStructure>& dividend,
+        const QuantLib::Handle<QuantLib::YieldTermStructure>& riskFree,
+        const QuantLib::Handle<QuantLib::BlackVolTermStructure>& blackVol,
+        const QuantLib::Handle<QuantLib::LocalVolTermStructure>& localVol,
+        QuantoDriftSpec quanto);
+
+    QuantLib::Real drift(QuantLib::Time t, QuantLib::Real x) const override;
+    /// sigma_FX(t) as the drift reads it.
+    QuantLib::Volatility fxVol(QuantLib::Time t) const;
+    const QuantoDriftSpec& quanto() const { return quanto_; }
+
+private:
+    QuantoDriftSpec quanto_;
 };
 
 /**

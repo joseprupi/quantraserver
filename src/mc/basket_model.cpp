@@ -51,6 +51,42 @@ BasketAsset MakeBasketAsset(
     return asset;
 }
 
+QuantoLocalVolProcess::QuantoLocalVolProcess(
+    const QuantLib::Handle<QuantLib::Quote>& x0,
+    const QuantLib::Handle<QuantLib::YieldTermStructure>& dividend,
+    const QuantLib::Handle<QuantLib::YieldTermStructure>& riskFree,
+    const QuantLib::Handle<QuantLib::BlackVolTermStructure>& blackVol,
+    const QuantLib::Handle<QuantLib::LocalVolTermStructure>& localVol,
+    QuantoDriftSpec quanto)
+    : QuantLib::GeneralizedBlackScholesProcess(x0, dividend, riskFree, blackVol, localVol),
+      quanto_(std::move(quanto)) {
+    if (quanto_.fxVol.empty()) {
+        QUANTRA_ERROR("basket model: the quanto drift needs a linked FX vol");
+    }
+    registerWith(quanto_.fxVol);
+}
+
+QuantLib::Volatility QuantoLocalVolProcess::fxVol(QuantLib::Time t) const {
+    const QuantLib::Real v =
+        quanto_.fxVol->blackForwardVariance(t, t + kForwardSpan, quanto_.fxLevel, true);
+    return std::sqrt(v / kForwardSpan);
+}
+
+QuantLib::Real QuantoLocalVolProcess::drift(QuantLib::Time t, QuantLib::Real x) const {
+    // GeneralizedBlackScholesProcess::drift (ql/processes/blackscholesprocess.cpp,
+    // QuantLib 1.44) with the quanto term between the rates and the Ito
+    // term; the local vol is read once.
+    const QuantLib::Real sigma = diffusion(t, x);
+    const QuantLib::Time t1 = t + kForwardSpan;
+    return riskFreeRate()
+               ->forwardRate(t, t1, QuantLib::Continuous, QuantLib::NoFrequency, true)
+               .rate() -
+           dividendYield()
+               ->forwardRate(t, t1, QuantLib::Continuous, QuantLib::NoFrequency, true)
+               .rate() -
+           quanto_.rho * sigma * fxVol(t) - 0.5 * sigma * sigma;
+}
+
 EdgeClampedLocalVol::EdgeClampedLocalVol(
     std::shared_ptr<QuantLib::LocalVolTermStructure> inner,
     QuantLib::Real minStrike,
@@ -432,7 +468,19 @@ std::shared_ptr<LognormalBasket> BasketModel::build(
             QUANTRA_ERROR(
                 "basket model: exactStepCapable does not match the vol type for asset: " + a.id);
         }
-        if (a.localVol.empty()) {
+        if (a.quantoDrift) {
+            // A quanto local-vol asset: its own curves, the quanto term on
+            // the local vol at the simulated level.
+            if (a.exactStepCapable || a.localVol.empty()) {
+                QUANTRA_ERROR(
+                    "basket model: a quanto drift needs a local-vol asset with its local vol "
+                    "attached: " +
+                    a.id);
+            }
+            processes.push_back(
+                std::make_shared<QuantoLocalVolProcess>(
+                    a.spot, a.dividend, a.riskFree, a.vol, a.localVol, *a.quantoDrift));
+        } else if (a.localVol.empty()) {
             processes.push_back(
                 std::make_shared<QuantLib::GeneralizedBlackScholesProcess>(
                     a.spot, a.dividend, a.riskFree, a.vol));

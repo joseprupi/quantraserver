@@ -248,8 +248,26 @@ class StructuredNoteTermsEcho(object):
             return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
         return None
 
+    # The request's `funding_curve`; absent when none (discounting on
+    # `discounting_curve` plus `funding_spread_bp`).
+    # StructuredNoteTermsEcho
+    def FundingCurve(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(54))
+        if o != 0:
+            return self._tab.String(o + self._tab.Pos)
+        return None
+
+    # The request's `monte_carlo.scrambles` (SobolScrambled); absent with
+    # any other sequence.
+    # StructuredNoteTermsEcho
+    def Scrambles(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(56))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return None
+
 def StructuredNoteTermsEchoStart(builder):
-    builder.StartObject(25)
+    builder.StartObject(27)
 
 def Start(builder):
     StructuredNoteTermsEchoStart(builder)
@@ -416,6 +434,18 @@ def StructuredNoteTermsEchoAddLocalVolFloor(builder, localVolFloor):
 def AddLocalVolFloor(builder, localVolFloor):
     StructuredNoteTermsEchoAddLocalVolFloor(builder, localVolFloor)
 
+def StructuredNoteTermsEchoAddFundingCurve(builder, fundingCurve):
+    builder.PrependUOffsetTRelativeSlot(25, flatbuffers.number_types.UOffsetTFlags.py_type(fundingCurve), 0)
+
+def AddFundingCurve(builder, fundingCurve):
+    StructuredNoteTermsEchoAddFundingCurve(builder, fundingCurve)
+
+def StructuredNoteTermsEchoAddScrambles(builder, scrambles):
+    builder.PrependUint32Slot(26, scrambles, None)
+
+def AddScrambles(builder, scrambles):
+    StructuredNoteTermsEchoAddScrambles(builder, scrambles)
+
 def StructuredNoteTermsEchoEnd(builder):
     return builder.EndObject()
 
@@ -456,6 +486,8 @@ class StructuredNoteTermsEchoT(object):
         self.brownianBridge = False  # type: bool
         self.stepsPerYear = None  # type: Optional[int]
         self.localVolFloor = None  # type: Optional[float]
+        self.fundingCurve = None  # type: str
+        self.scrambles = None  # type: Optional[int]
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -519,6 +551,8 @@ class StructuredNoteTermsEchoT(object):
         self.brownianBridge = structuredNoteTermsEcho.BrownianBridge()
         self.stepsPerYear = structuredNoteTermsEcho.StepsPerYear()
         self.localVolFloor = structuredNoteTermsEcho.LocalVolFloor()
+        self.fundingCurve = structuredNoteTermsEcho.FundingCurve()
+        self.scrambles = structuredNoteTermsEcho.Scrambles()
 
     # StructuredNoteTermsEchoT
     def Pack(self, builder):
@@ -548,6 +582,8 @@ class StructuredNoteTermsEchoT(object):
             discountingCurve = builder.CreateString(self.discountingCurve)
         if self.correlationId is not None:
             correlationId = builder.CreateString(self.correlationId)
+        if self.fundingCurve is not None:
+            fundingCurve = builder.CreateString(self.fundingCurve)
         StructuredNoteTermsEchoStart(builder)
         if self.tradeId is not None:
             StructuredNoteTermsEchoAddTradeId(builder, tradeId)
@@ -581,5 +617,8 @@ class StructuredNoteTermsEchoT(object):
         StructuredNoteTermsEchoAddBrownianBridge(builder, self.brownianBridge)
         StructuredNoteTermsEchoAddStepsPerYear(builder, self.stepsPerYear)
         StructuredNoteTermsEchoAddLocalVolFloor(builder, self.localVolFloor)
+        if self.fundingCurve is not None:
+            StructuredNoteTermsEchoAddFundingCurve(builder, fundingCurve)
+        StructuredNoteTermsEchoAddScrambles(builder, self.scrambles)
         structuredNoteTermsEcho = StructuredNoteTermsEchoEnd(builder)
         return structuredNoteTermsEcho

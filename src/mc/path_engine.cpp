@@ -3,6 +3,7 @@
 #include "basket_model.h"
 #include "error.h"
 
+#include <ql/math/randomnumbers/burley2020sobolrsg.hpp>
 #include <ql/math/randomnumbers/inversecumulativersg.hpp>
 #include <ql/math/randomnumbers/rngtraits.hpp>
 #include <ql/math/randomnumbers/sobolbrownianbridgersg.hpp>
@@ -11,7 +12,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <utility>
 
@@ -23,6 +26,16 @@ using SobolBridgeGenerator = QuantLib::SobolBrownianBridgeRsg;
 using SobolGenerator =
     QuantLib::InverseCumulativeRsg<QuantLib::SobolRsg, QuantLib::InverseCumulativeNormal>;
 using PseudoRandomGenerator = QuantLib::PseudoRandom::rsg_type;
+using ScrambledBridgeGenerator = QuantLib::Burley2020SobolBrownianBridgeRsg;
+using ScrambledGenerator =
+    QuantLib::InverseCumulativeRsg<QuantLib::Burley2020SobolRsg, QuantLib::InverseCumulativeNormal>;
+
+std::uint64_t splitmix64(std::uint64_t x) {
+    std::uint64_t z = x + 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
 
 std::vector<std::vector<QuantLib::Real>> copyPath(const QuantLib::MultiPath& path) {
     std::vector<std::vector<QuantLib::Real>> out(path.assetNumber());
@@ -99,24 +112,35 @@ private:
     QuantLib::MultiPathGenerator<GSG> generator_;
 };
 
-template <class Stepper>
+// One run of `config.paths` paths, replicate by replicate: `makeStepper(r)`
+// gives the path source of replicate r (one replicate unless
+// SobolScrambled). With one replicate the sample of the statistics is the
+// path (the antithetic pair); with several it is the replicate mean.
+template <class StepperFactory>
 PathEngineResult reduce(
-    Stepper& stepper,
+    const StepperFactory& makeStepper,
+    QuantLib::Size replicates,
     const PathEngineConfig& config,
     QuantLib::Size nAccumulators,
     const PathFunctor& functor) {
     const QuantLib::Size samples = config.antithetic ? config.paths / 2 : config.paths;
-    const QuantLib::Size quarter = samples / 4;
-    const QuantLib::Size half = samples / 2;
-    const QuantLib::Size threeQuarters = (3 * samples) / 4;
+    const QuantLib::Size perReplicate = samples / replicates;
+    // Units of the statistics: samples, or replicates.
+    const QuantLib::Size units = replicates == 1 ? samples : replicates;
+    const QuantLib::Size unitSamples = replicates == 1 ? 1 : perReplicate;
+    const QuantLib::Size quarter = units / 4;
+    const QuantLib::Size half = units / 2;
+    const QuantLib::Size threeQuarters = (3 * units) / 4;
 
     PathEngineResult result;
     result.paths = config.paths;
     result.samples = samples;
+    result.replicates = replicates;
     result.samplePaths.reserve(config.samplePaths);
 
     std::vector<QuantLib::Real> sum(nAccumulators, 0.0);
     std::vector<QuantLib::Real> sumSq(nAccumulators, 0.0);
+    std::vector<QuantLib::Real> replicateSum(nAccumulators, 0.0);
     std::vector<QuantLib::Real> acc(nAccumulators, 0.0);
     std::vector<QuantLib::Real> accAntithetic(nAccumulators, 0.0);
 
@@ -125,12 +149,13 @@ PathEngineResult reduce(
         if (done != at || at == 0) {
             return;
         }
-        if (!result.runningMeans.empty() && result.runningMeans.back().samples == at) {
+        if (!result.runningMeans.empty() &&
+            result.runningMeans.back().samples == at * unitSamples) {
             return;
         }
         RunningMean rm;
         rm.fraction = fraction;
-        rm.samples = at;
+        rm.samples = at * unitSamples;
         rm.means.resize(nAccumulators);
         rm.standardErrors.resize(nAccumulators);
         const auto n = static_cast<QuantLib::Real>(at);
@@ -149,48 +174,72 @@ PathEngineResult reduce(
     };
 
     const QuantLib::Size interruptEvery = std::max<QuantLib::Size>(config.interruptEvery, 1);
-    for (QuantLib::Size s = 0; s < samples; ++s) {
-        if (config.interruptCheck && s != 0 && s % interruptEvery == 0) {
-            config.interruptCheck();
-        }
-        {
-            const QuantLib::MultiPath& path = stepper.next();
-            if (simulated < config.samplePaths) {
-                result.samplePaths.push_back(copyPath(path));
+    QuantLib::Size sampleIndex = 0;
+    for (QuantLib::Size r = 0; r < replicates; ++r) {
+        const auto stepper = makeStepper(r);
+        std::fill(replicateSum.begin(), replicateSum.end(), 0.0);
+        for (QuantLib::Size s = 0; s < perReplicate; ++s, ++sampleIndex) {
+            if (config.interruptCheck && sampleIndex != 0 && sampleIndex % interruptEvery == 0) {
+                config.interruptCheck();
             }
-            ++simulated;
-            std::fill(acc.begin(), acc.end(), 0.0);
-            functor(path, acc);
-        }
-        if (config.antithetic) {
-            const QuantLib::MultiPath& path = stepper.antithetic();
-            if (simulated < config.samplePaths) {
-                result.samplePaths.push_back(copyPath(path));
+            {
+                const QuantLib::MultiPath& path = stepper->next();
+                if (simulated < config.samplePaths) {
+                    result.samplePaths.push_back(copyPath(path));
+                }
+                ++simulated;
+                std::fill(acc.begin(), acc.end(), 0.0);
+                functor(path, acc);
             }
-            ++simulated;
-            std::fill(accAntithetic.begin(), accAntithetic.end(), 0.0);
-            functor(path, accAntithetic);
+            if (config.antithetic) {
+                const QuantLib::MultiPath& path = stepper->antithetic();
+                if (simulated < config.samplePaths) {
+                    result.samplePaths.push_back(copyPath(path));
+                }
+                ++simulated;
+                std::fill(accAntithetic.begin(), accAntithetic.end(), 0.0);
+                functor(path, accAntithetic);
+                for (QuantLib::Size k = 0; k < nAccumulators; ++k) {
+                    acc[k] = 0.5 * (acc[k] + accAntithetic[k]);
+                }
+            }
+            if (replicates == 1) {
+                for (QuantLib::Size k = 0; k < nAccumulators; ++k) {
+                    sum[k] += acc[k];
+                    sumSq[k] += acc[k] * acc[k];
+                }
+                const QuantLib::Size done = s + 1;
+                maybeRecordRunningMean(done, quarter, 0.25);
+                maybeRecordRunningMean(done, half, 0.5);
+                maybeRecordRunningMean(done, threeQuarters, 0.75);
+            } else {
+                for (QuantLib::Size k = 0; k < nAccumulators; ++k) {
+                    replicateSum[k] += acc[k];
+                }
+            }
+        }
+        if (replicates > 1) {
+            // The replicate's mean is one sample of the statistics.
             for (QuantLib::Size k = 0; k < nAccumulators; ++k) {
-                acc[k] = 0.5 * (acc[k] + accAntithetic[k]);
+                const QuantLib::Real m =
+                    replicateSum[k] / static_cast<QuantLib::Real>(perReplicate);
+                sum[k] += m;
+                sumSq[k] += m * m;
             }
+            const QuantLib::Size done = r + 1;
+            maybeRecordRunningMean(done, quarter, 0.25);
+            maybeRecordRunningMean(done, half, 0.5);
+            maybeRecordRunningMean(done, threeQuarters, 0.75);
         }
-        for (QuantLib::Size k = 0; k < nAccumulators; ++k) {
-            sum[k] += acc[k];
-            sumSq[k] += acc[k] * acc[k];
-        }
-        const QuantLib::Size done = s + 1;
-        maybeRecordRunningMean(done, quarter, 0.25);
-        maybeRecordRunningMean(done, half, 0.5);
-        maybeRecordRunningMean(done, threeQuarters, 0.75);
     }
 
     result.mean.resize(nAccumulators);
     result.standardError.resize(nAccumulators);
-    const auto n = static_cast<QuantLib::Real>(samples);
+    const auto n = static_cast<QuantLib::Real>(units);
     for (QuantLib::Size k = 0; k < nAccumulators; ++k) {
         const QuantLib::Real mean = sum[k] / n;
         result.mean[k] = mean;
-        if (samples < 2) {
+        if (units < 2) {
             result.standardError[k] = std::numeric_limits<QuantLib::Real>::quiet_NaN();
         } else {
             QuantLib::Real variance = (sumSq[k] - n * mean * mean) / (n - 1.0);
@@ -203,24 +252,40 @@ PathEngineResult reduce(
     return result;
 }
 
-template <class GSG>
+// `generator(r)` is the Gaussian sequence generator of replicate r.
+template <class GeneratorFactory>
 PathEngineResult simulate(
     const std::shared_ptr<QuantLib::StochasticProcessArray>& processes,
     const QuantLib::TimeGrid& grid,
-    GSG generator,
+    const GeneratorFactory& generator,
+    QuantLib::Size replicates,
     const PathEngineConfig& config,
     QuantLib::Size nAccumulators,
     const PathFunctor& functor) {
+    using GSG = decltype(generator(QuantLib::Size(0)));
     const auto basket = std::dynamic_pointer_cast<const LognormalBasket>(processes);
     if (basket && basket->exactStep()) {
-        TableStepper<GSG> stepper(basket->stepTable(grid), grid, std::move(generator));
-        return reduce(stepper, config, nAccumulators, functor);
+        const LognormalStepTable table = basket->stepTable(grid);
+        return reduce(
+            [&](QuantLib::Size r) {
+                return std::make_unique<TableStepper<GSG>>(table, grid, generator(r));
+            },
+            replicates, config, nAccumulators, functor);
     }
-    QuantLibStepper<GSG> stepper(processes, grid, std::move(generator));
-    return reduce(stepper, config, nAccumulators, functor);
+    return reduce(
+        [&](QuantLib::Size r) {
+            return std::make_unique<QuantLibStepper<GSG>>(processes, grid, generator(r));
+        },
+        replicates, config, nAccumulators, functor);
 }
 
 } // namespace
+
+unsigned long ScrambleSeed(unsigned long seed, QuantLib::Size replicate) {
+    const std::uint64_t root = splitmix64(static_cast<std::uint64_t>(seed));
+    return static_cast<unsigned long>(
+        splitmix64(root + static_cast<std::uint64_t>(replicate)) & 0xFFFFFFFFULL);
+}
 
 PathEngineResult RunPaths(
     const std::shared_ptr<QuantLib::StochasticProcessArray>& processes,
@@ -258,27 +323,73 @@ PathEngineResult RunPaths(
     const QuantLib::Size factors = processes->factors();
     const QuantLib::Size steps = grid.size() - 1;
     const QuantLib::Size dimension = factors * steps;
+    if (config.sequence != PathEngineConfig::Sequence::PseudoRandom &&
+        dimension > kMaxSobolDimension) {
+        std::ostringstream msg;
+        msg << "path engine: the Sobol sequence would need " << dimension << " dimensions ("
+            << factors << " assets x " << steps << " time steps); QuantLib's Sobol generators "
+            << "support at most " << kMaxSobolDimension;
+        QUANTRA_INVALID_ARGUMENT(msg.str());
+    }
+    QuantLib::Size replicates = 1;
+    if (config.sequence == PathEngineConfig::Sequence::SobolScrambled) {
+        replicates = config.scrambles;
+        const QuantLib::Size samples = config.antithetic ? config.paths / 2 : config.paths;
+        if (replicates < 2 || samples % replicates != 0) {
+            std::ostringstream msg;
+            msg << "path engine: SobolScrambled needs at least 2 scrambles and paths that split "
+                << "evenly into them, got " << config.scrambles << " scrambles for " << config.paths
+                << " paths";
+            QUANTRA_INVALID_ARGUMENT(msg.str());
+        }
+    }
 
     switch (config.sequence) {
         case PathEngineConfig::Sequence::Sobol:
             if (config.brownianBridge) {
                 return simulate(
                     processes, grid,
-                    SobolBridgeGenerator(
-                        factors, steps, QuantLib::SobolBrownianGenerator::Diagonal, config.seed,
-                        QuantLib::SobolRsg::JoeKuoD7),
-                    config, nAccumulators, functor);
+                    [&](QuantLib::Size) {
+                        return SobolBridgeGenerator(
+                            factors, steps, QuantLib::SobolBrownianGenerator::Diagonal, config.seed,
+                            QuantLib::SobolRsg::JoeKuoD7);
+                    },
+                    1, config, nAccumulators, functor);
             }
             return simulate(
                 processes, grid,
-                SobolGenerator(
-                    QuantLib::SobolRsg(dimension, config.seed, QuantLib::SobolRsg::JoeKuoD7)),
-                config, nAccumulators, functor);
+                [&](QuantLib::Size) {
+                    return SobolGenerator(
+                        QuantLib::SobolRsg(dimension, config.seed, QuantLib::SobolRsg::JoeKuoD7));
+                },
+                1, config, nAccumulators, functor);
+        case PathEngineConfig::Sequence::SobolScrambled:
+            if (config.brownianBridge) {
+                return simulate(
+                    processes, grid,
+                    [&](QuantLib::Size r) {
+                        return ScrambledBridgeGenerator(
+                            factors, steps, QuantLib::SobolBrownianGenerator::Diagonal, config.seed,
+                            QuantLib::SobolRsg::JoeKuoD7, ScrambleSeed(config.seed, r));
+                    },
+                    replicates, config, nAccumulators, functor);
+            }
+            return simulate(
+                processes, grid,
+                [&](QuantLib::Size r) {
+                    return ScrambledGenerator(
+                        QuantLib::Burley2020SobolRsg(
+                            dimension, config.seed, QuantLib::SobolRsg::JoeKuoD7,
+                            ScrambleSeed(config.seed, r)));
+                },
+                replicates, config, nAccumulators, functor);
         case PathEngineConfig::Sequence::PseudoRandom:
             return simulate(
                 processes, grid,
-                QuantLib::PseudoRandom::make_sequence_generator(dimension, config.seed), config,
-                nAccumulators, functor);
+                [&](QuantLib::Size) {
+                    return QuantLib::PseudoRandom::make_sequence_generator(dimension, config.seed);
+                },
+                1, config, nAccumulators, functor);
     }
     QUANTRA_ERROR("path engine: unknown random sequence");
     return {};

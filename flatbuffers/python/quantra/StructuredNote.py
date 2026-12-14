@@ -13,7 +13,8 @@ np = import_numpy()
 # geared puts are all configurations of these fields; there is one payoff
 # walk, not one product per shape. Priced by Monte Carlo under correlated
 # Black-Scholes (or local-vol) dynamics with quanto drift adjustments,
-# discounted on `discounting_curve` plus `funding_spread_bp`.
+# discounted on `discounting_curve` plus `funding_spread_bp`, or on
+# `funding_curve` when given.
 class StructuredNote(object):
     __slots__ = ['_tab']
 
@@ -156,8 +157,10 @@ class StructuredNote(object):
             return self._tab.String(o + self._tab.Pos)
         return None
 
-    # Id of the note-currency discount curve in pricing.rates.curves
-    # (OIS or funding curve). Required.
+    # Id of the note-currency risk-free (OIS) curve in pricing.rates.curves:
+    # the drift of every note-currency underlying, and the curve the cash
+    # flows are discounted on (plus `funding_spread_bp`) when
+    # `funding_curve` is absent. Required.
     # StructuredNote
     def DiscountingCurve(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(22))
@@ -167,7 +170,8 @@ class StructuredNote(object):
 
     # Issuer funding spread in basis points added to `discounting_curve`
     # as a flat zero spread (QuantLib ZeroSpreadedTermStructure) for
-    # discounting every cash flow. 0 = discount on the curve as is.
+    # discounting every cash flow. 0 = discount on the curve as is. Must
+    # be 0 (or absent) when `funding_curve` is given (400 naming both).
     # StructuredNote
     def FundingSpreadBp(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(24))
@@ -227,8 +231,22 @@ class StructuredNote(object):
             return obj
         return None
 
+    # Optional id of the issuer's funding curve in pricing.rates.curves
+    # (note currency): every cash flow is discounted on it, read by date
+    # as the other curves, while the underlyings keep drifting on
+    # `discounting_curve`. A term structure of funding in place of the
+    # flat `funding_spread_bp`, which must then be 0 or absent (400 naming
+    # both). Absent = discounting on `discounting_curve` plus
+    # `funding_spread_bp`.
+    # StructuredNote
+    def FundingCurve(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(34))
+        if o != 0:
+            return self._tab.String(o + self._tab.Pos)
+        return None
+
 def StructuredNoteStart(builder):
-    builder.StartObject(15)
+    builder.StartObject(16)
 
 def Start(builder):
     StructuredNoteStart(builder)
@@ -335,6 +353,12 @@ def StructuredNoteAddMonteCarlo(builder, monteCarlo):
 def AddMonteCarlo(builder, monteCarlo):
     StructuredNoteAddMonteCarlo(builder, monteCarlo)
 
+def StructuredNoteAddFundingCurve(builder, fundingCurve):
+    builder.PrependUOffsetTRelativeSlot(15, flatbuffers.number_types.UOffsetTFlags.py_type(fundingCurve), 0)
+
+def AddFundingCurve(builder, fundingCurve):
+    StructuredNoteAddFundingCurve(builder, fundingCurve)
+
 def StructuredNoteEnd(builder):
     return builder.EndObject()
 
@@ -365,6 +389,7 @@ class StructuredNoteT(object):
         self.correlationMarkup = None  # type: Optional[float]
         self.upside = None  # type: Optional[UpsideParticipationT]
         self.monteCarlo = None  # type: Optional[MonteCarloSpecT]
+        self.fundingCurve = None  # type: str
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -426,6 +451,7 @@ class StructuredNoteT(object):
         if structuredNote.MonteCarlo() is not None:
             from quantra.MonteCarloSpec import MonteCarloSpecT
             self.monteCarlo = MonteCarloSpecT.InitFromObj(structuredNote.MonteCarlo())
+        self.fundingCurve = structuredNote.FundingCurve()
 
     # StructuredNoteT
     def Pack(self, builder):
@@ -463,6 +489,8 @@ class StructuredNoteT(object):
             upside = self.upside.Pack(builder)
         if self.monteCarlo is not None:
             monteCarlo = self.monteCarlo.Pack(builder)
+        if self.fundingCurve is not None:
+            fundingCurve = builder.CreateString(self.fundingCurve)
         StructuredNoteStart(builder)
         if self.tradeId is not None:
             StructuredNoteAddTradeId(builder, tradeId)
@@ -490,5 +518,7 @@ class StructuredNoteT(object):
             StructuredNoteAddUpside(builder, upside)
         if self.monteCarlo is not None:
             StructuredNoteAddMonteCarlo(builder, monteCarlo)
+        if self.fundingCurve is not None:
+            StructuredNoteAddFundingCurve(builder, fundingCurve)
         structuredNote = StructuredNoteEnd(builder)
         return structuredNote

@@ -29,6 +29,8 @@ class MonteCarloSpec(object):
 
     # Number of simulated paths (antithetic pairs count as two paths).
     # Presence-required and > 0; a power of two is recommended with Sobol.
+    # With SobolScrambled a multiple of `scrambles` (of 2 x `scrambles`
+    # with antithetic).
     # MonteCarloSpec
     def Paths(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(4))
@@ -36,7 +38,12 @@ class MonteCarloSpec(object):
             return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
         return None
 
-    # Seed of the random sequence (Sobol scrambling / Mersenne Twister).
+    # Seed of the random sequence: the Mersenne Twister's seed; for Sobol
+    # and SobolScrambled the seed of the direction integers QuantLib draws
+    # beyond its table of 1,900 dimensions (the stream does not depend on
+    # it below that) and, for SobolScrambled, the root of the scramble
+    # seeds (replicate r is scrambled with splitmix64(splitmix64(seed) +
+    # r) mod 2^32). Must be > 0 with Sobol and SobolScrambled.
     # MonteCarloSpec
     def Seed(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
@@ -104,8 +111,21 @@ class MonteCarloSpec(object):
             return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
         return None
 
+    # Number of independent scrambles (replicates) of a SobolScrambled
+    # run. Required (400) with `sequence` SobolScrambled, at least 2 (8 to
+    # 32 is usual), and `paths` must split evenly into them (into pairs
+    # with antithetic); must be absent with any other sequence. The
+    # reported standard error is the standard deviation of the replicate
+    # means over sqrt(scrambles).
+    # MonteCarloSpec
+    def Scrambles(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(18))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return None
+
 def MonteCarloSpecStart(builder):
-    builder.StartObject(7)
+    builder.StartObject(8)
 
 def Start(builder):
     MonteCarloSpecStart(builder)
@@ -152,6 +172,12 @@ def MonteCarloSpecAddLocalVolFloor(builder, localVolFloor):
 def AddLocalVolFloor(builder, localVolFloor):
     MonteCarloSpecAddLocalVolFloor(builder, localVolFloor)
 
+def MonteCarloSpecAddScrambles(builder, scrambles):
+    builder.PrependUint32Slot(7, scrambles, None)
+
+def AddScrambles(builder, scrambles):
+    MonteCarloSpecAddScrambles(builder, scrambles)
+
 def MonteCarloSpecEnd(builder):
     return builder.EndObject()
 
@@ -170,6 +196,7 @@ class MonteCarloSpecT(object):
         self.brownianBridge = True  # type: bool
         self.stepsPerYear = None  # type: Optional[int]
         self.localVolFloor = None  # type: Optional[float]
+        self.scrambles = None  # type: Optional[int]
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -199,6 +226,7 @@ class MonteCarloSpecT(object):
         self.brownianBridge = monteCarloSpec.BrownianBridge()
         self.stepsPerYear = monteCarloSpec.StepsPerYear()
         self.localVolFloor = monteCarloSpec.LocalVolFloor()
+        self.scrambles = monteCarloSpec.Scrambles()
 
     # MonteCarloSpecT
     def Pack(self, builder):
@@ -210,5 +238,6 @@ class MonteCarloSpecT(object):
         MonteCarloSpecAddBrownianBridge(builder, self.brownianBridge)
         MonteCarloSpecAddStepsPerYear(builder, self.stepsPerYear)
         MonteCarloSpecAddLocalVolFloor(builder, self.localVolFloor)
+        MonteCarloSpecAddScrambles(builder, self.scrambles)
         monteCarloSpec = MonteCarloSpecEnd(builder)
         return monteCarloSpec
