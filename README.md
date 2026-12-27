@@ -179,23 +179,6 @@ The test suite exercises:
 See `tests/README.md` for how the suites are organized and how to run the
 whole gate in Docker.
 
-### Compare Numbers Across Versions
-
-`tools/version_diff/` is a cross-version diff tool: it sends the same requests
-to two running servers (for example the published image of the release you run
-today and the one you are evaluating) and reports every response field that
-differs, with both values and the size of the move. Replay your own requests
-with it before adopting a release built on a newer QuantLib:
-
-```bash
-python3 tools/version_diff/quantra_version_diff.py --old http://localhost:8091 --new http://localhost:8093 --requests my_requests/ --md-out diff.md
-```
-
-See `tools/version_diff/README.md` for the options (including `--catalog`,
-which replays the functional catalog). What changed, and why, at each QuantLib
-upgrade shipped in a release is documented in `docs/quantlib-upgrades/`
-(`docs/quantlib-upgrades/1.41-to-1.44.md` for 0.11.0, QuantLib 1.41 → 1.44).
-
 ## Repository Map
 
 - `src/`: the pricing engine internals, in role-based folders — `transport/`
