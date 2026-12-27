@@ -15,59 +15,9 @@ QuantLib is powerful, but it is not naturally suited to high-concurrency service
 - A C++ client in `clients/cpp/`
 - A Python client package in `clients/python/`
 
-## Supported Pricing Coverage
-
-Priced instruments:
-
-- Fixed-rate bonds
-- Floating-rate bonds
-- Zero-coupon bonds
-- Callable / puttable fixed-rate bonds
-- Vanilla swaps (two `SwapLeg` legs: fixed vs IBOR or CMS coupons)
-- OIS swaps (two `SwapLeg` legs: fixed vs overnight coupons)
-- Basis swaps (two floating `SwapLeg` legs: IBOR or overnight coupons)
-- Zero-coupon swaps
-- Zero-coupon inflation swaps
-- Year-on-year inflation swaps
-- FRAs
-- Caps, floors and collars
-- Swaptions (on a vanilla or OIS underlying built from `SwapLeg` legs)
-- Year-on-year inflation caps, floors, and collars
-- CDS
-- Equity options
-- FX forwards
-- Cross-currency swaps (two `SwapLeg` legs in two currencies: fixed, IBOR or overnight coupons, principal exchanges)
-- Commodity swaps (`/price-commodity-swap`: fixed or floating legs averaging a nearby futures month with a roll rule or a spot price over each period's pricing days; past fixings, own exchange holidays, fair fixed price or fair spread, deltas to every input price)
-- Structured notes on equity-index baskets by Monte Carlo (worst-of / best-of / average autocallables, Phoenix and snowball coupons, low hurdles, step-downs, reverse convertibles, European or daily capital barriers, geared puts, upside participation; quanto underlyings; bump-and-reprice Greeks on common random numbers; opt-in diagnostics)
-
-Utility endpoints cover yield- and inflation-curve bootstrapping, volatility
-surface sampling, Hull-White and SABR calibration, calendar date arithmetic,
-and the equity market-data chain for the option and structured-note
-pricers: implied forwards and dividends from listed option quotes
-(`/calibrate-implied-forwards`), a Black volatility surface
-(`/calibrate-vol-surface`, Andreasen-Huge, SVI per expiry or eSSVI), its
-validation against the quotes (`/validate-vol-surface`: fit, local-vol
-arbitrage scan, Monte Carlo repricing) and a correlation matrix from price
-histories (`/calibrate-correlation`, aligned returns, Ledoit-Wolf shrinkage,
-eigenvalue floor). For commodity swaps, `/build-commodity-curves`
-builds a futures contract's month prices from futures prices and
-average-price quotes (one linear system, `Flat` or `Smooth` when the quotes
-leave months open, a report with each quote repriced and the sensitivity of
-each month to each quote), then fills the untouched months (`Linear`,
-`LogLinear`, `BackwardFlat`, `ForwardFlat`, `KrugerCubic` or `NaturalCubic`).
-
-Features that apply across products:
-
-- Amortizing and step-up notionals on swap legs and bonds
-- CMS legs, including capped and floored CMS coupons
-- Stub periods (short/long first and last coupons) on every schedule
-- Bermudan and American swaption exercise on a Hull-White lattice
-- American and Bermudan equity exercise and digital payoffs
-
-See `examples/data/` for sample payloads. For a worked, QuantLib-verified
-example of every product — each one a complete request JSON whose response is
-asserted against an independent QuantLib reference in the test gate — browse
-the [functional parity catalog](tests/functional/CATALOG.md).
+The priced products and the endpoints are listed in the generated OpenAPI
+documentation (`jsonserver/openapi/`) and, with a QuantLib-verified request
+for each, in the [functional parity catalog](tests/functional/CATALOG.md).
 
 ## Architecture
 
@@ -245,24 +195,6 @@ See `tools/version_diff/README.md` for the options (including `--catalog`,
 which replays the functional catalog). What changed, and why, at each QuantLib
 upgrade shipped in a release is documented in `docs/quantlib-upgrades/`
 (`docs/quantlib-upgrades/1.41-to-1.44.md` for 0.11.0, QuantLib 1.41 → 1.44).
-
-### Market Data From a Vendor
-
-`tools/market_data/` fills a request's market data on the client side, so
-the engine only ever receives an ordinary request. Write the request as
-usual and put a placeholder where a commodity futures contract goes:
-
-```json
-"commodity": {"contracts": [{"$databento": {"product": "CL", "id": "CL"}}]}
-```
-
-`python3 tools/market_data/resolve_request.py request.json --download DIR
---post http://localhost:8080/price-commodity-swap` fills it from the CME
-Globex settlements on the request's date (WTI crude CL and Henry Hub
-natural gas NG) and prices it. It needs your own Databento account, key and
-licence; the filled request contains licensed data you must not publish.
-`tools/option_quotes/` converts a Cboe end-of-day option file into a quote
-sheet. See `tools/market_data/README.md`.
 
 ## Repository Map
 
